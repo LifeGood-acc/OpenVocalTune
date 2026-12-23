@@ -404,9 +404,9 @@ void drawChevron (Graphics& g, Rectangle<float> area, float angle, Colour colour
                   AffineTransform::rotation (angle, area.getCentreX(), area.getCentreY()));
 }
 
-void drawFocus (Graphics& g, Rectangle<float> area, float corner)
+void drawFocus (Graphics& g, Rectangle<float> area, float corner, bool onScreen)
 {
-    g.setColour (theme().text);
+    g.setColour (onScreen ? theme().displayText : theme().text);
     g.drawRoundedRectangle (area.reduced (0.75f), corner, 1.5f);
 }
 

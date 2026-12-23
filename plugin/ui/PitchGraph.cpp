@@ -7,7 +7,7 @@ using namespace juce;
 namespace
 {
 constexpr float headSpace = 26.0f;       // room between the newest point and the right edge
-constexpr float labelWidth = 34.0f;
+constexpr float labelWidth = pitchLabelWidth;
 constexpr float minSpan = 13.0f, maxSpan = 50.0f;
 constexpr int   pointsPerSegment = 2;    // 20 ms per drawn segment is finer than one can see at this scroll speed
 }
@@ -131,7 +131,7 @@ float PitchGraph::xFor (int64 index) const noexcept
 void PitchGraph::paint (Graphics& g)
 {
     g.fillAll (theme().display);
-    paintLanes (g);
+    paintPitchLanes (g, getLocalBounds().toFloat(), top, bottom, mask, root, laneFont, (float) coveredTop);
 
     const auto last = (int64) shown;
     const auto first = jmax ((int64) 0, last - (int64) (secondsShown / secondsPerPoint) - 1);
@@ -157,30 +157,38 @@ void PitchGraph::paint (Graphics& g)
     }
 }
 
-void PitchGraph::paintLanes (Graphics& g)
+void paintPitchLanes (Graphics& g, Rectangle<float> area, float top, float bottom, uint16_t mask, int root, const Font& font, float labelsFrom, bool allThatFit)
 {
-    const auto w = (float) getWidth();
-    const auto laneHeight = (float) getHeight() / (top - bottom);
+    const auto laneHeight = area.getHeight() / (top - bottom);
     const auto lowest = (int) std::floor (bottom - 0.5f), highest = (int) std::ceil (top + 0.5f);
-    g.setFont (laneFont);
+    auto lastLabel = area.getBottom() + 100.0f;
+    g.setFont (font);
 
     for (int midi = lowest; midi <= highest; ++midi)
     {
         const auto pc = ((midi % 12) + 12) % 12;
         const auto allowed = (mask >> pc & 1) != 0;
         const auto isRoot = pc == root;
-        const Rectangle<float> lane (0.0f, yFor ((float) midi + 0.5f), w, laneHeight);
+        const auto lane = area.withY (area.getY() + (top - (float) midi - 0.5f) * laneHeight).withHeight (laneHeight);
 
         if (allowed)
         {
             g.setColour (isRoot ? theme().laneRoot : theme().lane);
-            g.fillRect (lane.reduced (0.0f, jmin (1.0f, laneHeight * 0.06f)));
+            g.fillRect (lane.reduced (0.0f, jmin (1.0f, laneHeight * 0.06f)).getIntersection (area));
         }
-        const auto labelFits = lane.getCentreY() > 9.0f && lane.getCentreY() < (float) getHeight() - 9.0f;
-        if (allowed && labelFits && (laneHeight >= 13.0f || isRoot))
+        const auto labelFits = lane.getCentreY() > labelsFrom + 9.0f && lane.getCentreY() < area.getBottom() - 9.0f;
+        auto hasRoom = laneHeight >= 13.0f || isRoot;
+        if (! hasRoom && allThatFit)
         {
+            hasRoom = lastLabel - lane.getCentreY() >= 13.0f;                        // lastLabel: the one below
+            for (int above = 1; (float) above * laneHeight < 13.0f; ++above)         // the root goes first
+                hasRoom = hasRoom && ((midi + above) % 12 + 12) % 12 != root;
+        }
+        if (allowed && labelFits && hasRoom)
+        {
+            lastLabel = lane.getCentreY();
             g.setColour (isRoot ? theme().displayText : theme().displayMuted);
-            g.drawText (noteName (midi, isRoot || pc == 0), lane.withWidth (labelWidth - 7.0f).withSizeKeepingCentre (labelWidth - 7.0f, 16.0f),
+            g.drawText (noteName (midi, isRoot || pc == 0), lane.withWidth (pitchLabelWidth - 7.0f).withSizeKeepingCentre (pitchLabelWidth - 7.0f, 16.0f),
                         Justification::centredRight, false);
         }
     }

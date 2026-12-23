@@ -108,7 +108,7 @@ juce::PopupMenu::Options menuOptions (juce::Component& target);
 juce::Component* menuParent (juce::Component* target);          // the panel that fills the editor, or nullptr
 
 void drawChevron (juce::Graphics&, juce::Rectangle<float> area, float angle, juce::Colour);   // angle 0 = pointing down
-void drawFocus (juce::Graphics&, juce::Rectangle<float>, float corner);
+void drawFocus (juce::Graphics&, juce::Rectangle<float>, float corner, bool onScreen = false);
 
 // The focus ring is for people who navigate with the keyboard: a key press shows it, a mouse click hides it. Message thread only.
 inline bool keyboardNavigation = false;

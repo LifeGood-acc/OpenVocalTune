@@ -17,6 +17,8 @@ constexpr int heroTop = 50, heroBottom = 350, stripBottom = 466;
 constexpr int graphLeft = 214, graphRight = 848;
 }
 
+namespace { const Identifier notesViewProperty { "notesView" }; }      // not saved: lasts as long as the plug-in is loaded
+
 struct MainPanel::BypassButton final : public PushButton
 {
     explicit BypassButton (RangedAudioParameter& p)
@@ -104,8 +106,8 @@ MainPanel::MainPanel (Processor& p)
 
     undo.setIcon (historyIcon (false), 15.0f, true);
     redo.setIcon (historyIcon (true), 15.0f, true);
-    undo.onClick = [this] { processor.undoManager.undo(); refresh(); };
-    redo.onClick = [this] { processor.undoManager.redo(); refresh(); };
+    undo.onClick = [this] { if (notes != nullptr) notes->finishEdits(); processor.undoManager.undo(); refresh(); };
+    redo.onClick = [this] { if (notes != nullptr) notes->finishEdits(); processor.undoManager.redo(); refresh(); };
     slots.onSelect = [this] (int slot) { processor.selectSlot (slot); refresh(); };
     copy.onClick = [this] { processor.copyToOtherSlot(); };
     graph.setTooltip ("Wide line: the voice as sung, wider when louder. Narrow line: the corrected pitch. Blocks: the notes it is tuned to.");
@@ -156,6 +158,25 @@ MainPanel::MainPanel (Processor& p)
     knob (id::concertA,   "Concert A", "Reference pitch of the recording. Change it only if the instruments are not tuned to 440 Hz.").setArcOrigin (440.0);
     knob (id::throat,     "Throat",    "Makes the voice sound larger (left) or smaller (right) without changing the pitch.");
     addAndMakeVisible (formant);
+    if constexpr (Processor::hasNotes)
+    {
+        notes = std::make_unique<NoteEditor> (p);
+        view = std::make_unique<Segments> (StringArray { "Live", "Notes" }, StringArray { "Live view", "Notes view" },
+                                           StringArray { "Shows the voice as it is tuned right now.", "Record what was sung, then move the notes by hand." });
+        view->setOnScreen();
+        view->onSelect = [this] (int choice)
+        {
+            processor.apvts.state.setProperty (notesViewProperty, choice == 1, nullptr);
+            showNotes (choice == 1);
+            refresh();
+        };
+        notes->onSelection = [this] { showNotes (view->selected() == 1); };
+        addChildComponent (*notes);
+        addChildComponent (notes->noteBar());
+        addAndMakeVisible (*view);
+        graph.setCoveredTop (NoteEditor::toolHeight);
+        showNotes (p.apvts.state.getProperty (notesViewProperty, p.noteRecording() || ! p.sungTake().empty()));
+    }
     addChildComponent (autoReport);
     addChildComponent (latencyNotice);
     addChildComponent (keyNotice);
@@ -174,6 +195,16 @@ MainPanel::MainPanel (Processor& p)
 }
 
 MainPanel::~MainPanel() = default;
+
+void MainPanel::showNotes (bool show)
+{
+    view->setSelected (show ? 1 : 0);
+    graph.setVisible (! show);
+    notes->setVisible (show);
+    const auto detail = show && notes->hasSelection();
+    notes->noteBar().setVisible (detail);
+    readout.setVisible (! detail);
+}
 
 //======================================================================================================
 uint16_t MainPanel::currentMask() const
@@ -270,6 +301,11 @@ void MainPanel::refresh()
     const auto followsMidi = midi != nullptr && midi->selected() == 1;
     graph.setScale (followsMidi ? (uint16_t) 0x0fff : currentMask(), followsMidi ? -1 : roundToInt (processor.parameter (id::key)));
     graph.setBypassed (processor.parameter (id::bypass) >= 0.5f);
+    if (notes != nullptr)
+    {
+        notes->refresh (currentMask(), roundToInt (processor.parameter (id::key)));
+        view->setMarked (processor.noteRecording() && ! notes->isVisible() ? 1 : -1);
+    }
 }
 
 void MainPanel::refreshAuto()
@@ -335,6 +371,8 @@ void MainPanel::frame (double now)
     }
     graph.advance (now);
     readout.update (graph.latest(), now);
+    if (notes != nullptr)
+        notes->frame (now);
 
     const auto target = graph.latest().targetMidi;
     const auto followsMidi = midi != nullptr && midi->selected() == 1;
@@ -371,8 +409,14 @@ void MainPanel::resized()
     graph.setBounds (graphLeft, heroTop, graphRight - graphLeft, heroBottom - heroTop);
     autoReport.setAnchor (graph.getBounds());
     latencyNotice.setAnchor (graph.getBounds().removeFromBottom (54).reduced (8, 0));
-    keyNotice.setAnchor (graph.getBounds().removeFromTop (54).reduced (8, 0));
+    keyNotice.setAnchor (graph.getBounds().withTrimmedTop (notes != nullptr ? NoteEditor::toolHeight - 6 : 0).removeFromTop (54).reduced (8, 0));
     readout.setBounds (graphRight, heroTop, width - graphRight, heroBottom - heroTop);
+    if (notes != nullptr)
+    {
+        notes->setBounds (graph.getBounds());
+        notes->noteBar().setBounds (readout.getBounds());
+        view->setBounds (graphLeft + 8, heroTop + 5, NoteEditor::switchWidth, NoteEditor::toolHeight - 10);
+    }
 
     // Scale strip
     constexpr int stripH = stripBottom - heroBottom, labelW = 40;

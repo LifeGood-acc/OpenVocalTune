@@ -6,6 +6,13 @@
 
 namespace ovt::ui
 {
+inline constexpr float pitchLabelWidth = 34.0f;          // note names at the left edge
+
+// The background of both views: a lane per allowed note, the root brighter, with their names. No names above `labelsFrom`. Lanes lower than
+// the lettering show the root only, or with `allThatFit` every name that has room beside its neighbours.
+void paintPitchLanes (juce::Graphics&, juce::Rectangle<float> area, float top, float bottom, uint16_t mask, int root, const juce::Font&, float labelsFrom,
+                      bool allThatFit = false);
+
 class PitchGraph final : public juce::Component,
                          public juce::SettableTooltipClient
 {
@@ -18,6 +25,7 @@ public:
     bool advance (double nowSeconds);                    // once per display frame; repaints only if something moves. true = moving
     void setScale (uint16_t mask, int root);             // root -1 = none
     void setBypassed (bool);
+    void setCoveredTop (int height)                      { coveredTop = height; }   // something lies over the names there
     const TracePoint& latest() const noexcept            { return newest; }
 
     void paint (juce::Graphics&) override;
@@ -29,7 +37,6 @@ private:
     const TracePoint& at (juce::int64 index) const noexcept   { return points[(size_t) (index & (capacity - 1))]; }
     float yFor (float midi) const noexcept               { return ((top - midi) / (top - bottom)) * (float) getHeight(); }
     void followRange (double dt);
-    void paintLanes (juce::Graphics&);
     void paintTargets (juce::Graphics&, juce::int64 first, juce::int64 last);
     void paintLine (juce::Graphics&, juce::int64 first, juce::int64 last, float TracePoint::* pitch, bool byLevel, juce::Colour);
     float xFor (juce::int64 index) const noexcept;
@@ -42,7 +49,7 @@ private:
     juce::int64 lastVoiced = -capacity;
     float top = 64.0f, bottom = 50.0f;                   // visible range in semitones
     uint16_t mask = 0x0fff;
-    int root = 0;
+    int root = 0, coveredTop = 0;
     bool bypassed = false, rangeMoving = false, dirty = true, everVoiced = false;
 
     juce::SharedResourcePointer<Fonts> fonts;

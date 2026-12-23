@@ -1,5 +1,6 @@
 #pragma once
 #include "Keyboard.h"
+#include "NoteEditor.h"
 #include "Panels.h"
 #include "PitchGraph.h"
 
@@ -29,6 +30,7 @@ private:
     void updateLatencyTexts();
     void announceKey();
     void refreshAuto();
+    void showNotes (bool);                   // the Notes view instead of the live graph
 
     Processor& processor;
     juce::SharedResourcePointer<Fonts> fonts;
@@ -46,6 +48,8 @@ private:
     RetuneKnob retune;
     PitchGraph graph;
     Readout readout;
+    std::unique_ptr<NoteEditor> notes;       // not in the MIDI variant
+    std::unique_ptr<Segments> view;          // Live | Notes
     Notice latencyNotice, keyNotice, styleNotice;
 
     ChoiceMenu key, scale;

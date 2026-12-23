@@ -111,10 +111,12 @@ public:
     Switch (const juce::String& text, const juce::String& tip);           // not a parameter: use onClick
     void paintButton (juce::Graphics&, bool over, bool down) override;
     void mouseDown (const juce::MouseEvent&) override;
+    void setOnScreen()                                   { onScreen = true; }   // sits on a display surface
     void focusGained (FocusChangeType) override          { repaint(); }
     void focusLost (FocusChangeType) override            { repaint(); }
 private:
     juce::RangedAudioParameter* parameter = nullptr;
+    bool onScreen = false;
     juce::SharedResourcePointer<Fonts> fonts;
     std::unique_ptr<juce::ButtonParameterAttachment> attachment;
 };
@@ -129,6 +131,8 @@ public:
     void setSelected (int);
     int  selected() const noexcept                       { return current; }
     void setSubdued (bool);                              // the choice is remembered, but not what is in effect at the moment
+    void setOnScreen()                                   { onScreen = true; }   // sits on a display surface; a neutral choice, so no accent
+    void setMarked (int index);                          // a dot of the accent colour: something is going on there. -1 = none
     std::function<void (int)> onSelect;                  // by the user only
     bool canRepeat = false;                              // onSelect also for a click on the current choice
     void resized() override;
@@ -138,8 +142,8 @@ private:
     juce::OwnedArray<Segment> segments;
     juce::RangedAudioParameter* parameter = nullptr;
     std::unique_ptr<juce::ParameterAttachment> attachment;
-    int current = -1;
-    bool subdued = false;
+    int current = -1, marked = -1;
+    bool subdued = false, onScreen = false;
 };
 
 // One line of news over the graph with an optional action. Goes away by itself or on a click.

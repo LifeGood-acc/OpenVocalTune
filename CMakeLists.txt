@@ -88,7 +88,7 @@ list (APPEND OVT_TUNER_SOURCES ${OVT_UI_SOURCES} ${OVT_LINK_SOURCES})
 file (GLOB OVT_KEY_SOURCES CONFIGURE_DEPENDS plugin/keyplugin/*.cpp plugin/keyplugin/*.h)
 list (APPEND OVT_KEY_SOURCES ${OVT_UI_SOURCES} ${OVT_LINK_SOURCES})
 # The shared look and controls only; these parts belong to the tuner's processor.
-list (FILTER OVT_KEY_SOURCES EXCLUDE REGEX "/plugin/ui/(Editor|EditorFactory|Panels|PitchGraph)\\.(cpp|h)$")
+list (FILTER OVT_KEY_SOURCES EXCLUDE REGEX "/plugin/ui/(Editor|EditorFactory|NoteArea|NoteBar|NoteEditor|Panels|PitchGraph)\\.(cpp|h)$")
 file (GLOB_RECURSE OVT_UI_ASSETS CONFIGURE_DEPENDS plugin/ui/assets/*)
 list (FILTER OVT_UI_ASSETS EXCLUDE REGEX "/\\.[^/]*$|\\.(txt|md)$")    # hidden files, licence texts
 

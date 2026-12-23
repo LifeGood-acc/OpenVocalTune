@@ -393,12 +393,13 @@ void PushButton::paintButton (Graphics& g, bool over, bool down)
     const auto area = getLocalBounds().toFloat();
     const auto alpha = isEnabled() ? 1.0f : 0.5f;
     const auto lit = (style == Style::lit && getToggleState()) || style == Style::primary;
-    auto colour = lit && isEnabled() ? theme().accentInk : onScreen ? (over ? theme().displayText : theme().displayMuted) : (style == Style::quiet && ! over ? theme().muted : theme().text);
+    const auto held = onScreen && getToggleState();
+    auto colour = lit && isEnabled() ? theme().accentInk : onScreen ? (over || held ? theme().displayText : theme().displayMuted) : (style == Style::quiet && ! over ? theme().muted : theme().text);
 
     if (lit)
         g.setColour (isEnabled() ? (down ? theme().accent.darker (0.15f) : (over ? theme().accent.brighter (0.15f) : theme().accent)) : theme().control);
     else
-        g.setColour (down ? theme().controlHi : (onScreen ? theme().displayLine.withAlpha (over ? 1.0f : 0.0f) : over && isEnabled() ? theme().controlHi : theme().control.withMultipliedAlpha (style == Style::quiet ? 0.0f : alpha)));
+        g.setColour (down ? theme().controlHi : (onScreen ? theme().displayLine.withAlpha ((over && isEnabled()) || held ? 1.0f : 0.0f) : over && isEnabled() ? theme().controlHi : theme().control.withMultipliedAlpha (style == Style::quiet ? 0.0f : alpha)));
     g.fillRoundedRectangle (area, theme().corner);
 
     g.setColour (colour.withMultipliedAlpha (alpha));
@@ -421,7 +422,7 @@ void PushButton::paintButton (Graphics& g, bool over, bool down)
     g.drawText (getButtonText(), textArea, icon.isEmpty() ? justification : Justification::centredLeft, icon.isEmpty());
 
     if (showsFocus (*this))
-        drawFocus (g, area, theme().corner);
+        drawFocus (g, area, theme().corner, onScreen);
 }
 
 //======================================================================================================
@@ -456,17 +457,17 @@ void Switch::paintButton (Graphics& g, bool over, bool)
     const auto on = getToggleState();
     const auto track = area.removeFromLeft (26.0f).withSizeKeepingCentre (26.0f, 14.0f);
 
-    g.setColour (on ? theme().accent : theme().line);
+    g.setColour (on ? theme().accent : onScreen ? theme().displayLine : theme().line);
     g.fillRoundedRectangle (track, 7.0f);
-    g.setColour (on ? theme().accentInk : theme().text);
+    g.setColour (on ? theme().accentInk : onScreen ? theme().displayText : theme().text);
     g.fillEllipse (Rectangle<float> (10.0f, 10.0f).withCentre ({ on ? track.getRight() - 7.0f : track.getX() + 7.0f, track.getCentreY() }));
 
-    g.setColour (over ? theme().text : theme().muted);
+    g.setColour (onScreen ? (over ? theme().displayText : theme().displayMuted) : over ? theme().text : theme().muted);
     g.setFont (fonts->regular (13.0f));
     g.drawText (getButtonText(), area.withTrimmedLeft (7.0f), Justification::centredLeft, false);
 
     if (showsFocus (*this))
-        drawFocus (g, getLocalBounds().toFloat(), 4.0f);
+        drawFocus (g, getLocalBounds().toFloat(), 4.0f, onScreen);
 }
 
 //======================================================================================================
@@ -509,18 +510,31 @@ struct Segments::Segment final : public Button
         if (on)
         {
             const auto corner = jmax (1.0f, theme().corner - 1.5f);
-            g.setColour (owner.subdued ? theme().muted.withMultipliedAlpha (0.7f) : theme().accent);
+            g.setColour (owner.subdued ? theme().muted.withMultipliedAlpha (0.7f) : owner.onScreen ? theme().displayText : theme().accent);
             if (owner.subdued)
                 g.drawRoundedRectangle (area.reduced (2.5f), corner, 1.0f);
             else
                 g.fillRoundedRectangle (area.reduced (2.0f), corner);
         }
-        g.setColour (on ? (owner.subdued ? theme().text : theme().accentInk) : (over ? theme().text : theme().muted));
+        if (owner.onScreen)
+            g.setColour (on ? theme().display : (over ? theme().displayText : theme().displayMuted));
+        else
+            g.setColour (on ? (owner.subdued ? theme().text : theme().accentInk) : (over ? theme().text : theme().muted));
         g.setFont (on && ! owner.subdued ? fonts->medium (13.0f) : fonts->regular (13.0f));
         g.drawText (getButtonText(), area, Justification::centred, false);
 
-        if (showsFocus (*this))
-            drawFocus (g, area, 4.0f);
+        if (owner.marked == index)
+        {
+            g.setColour (theme().accent);
+            g.fillEllipse (Rectangle<float> (6.0f, 6.0f).withCentre ({ area.getRight() - 6.5f, area.getY() + 7.0f }));
+        }
+        if (showsFocus (*this) && owner.onScreen && getToggleState())
+        {
+            g.setColour (theme().display);                   // on the white pill
+            g.drawRoundedRectangle (area.reduced (2.5f), 3.0f, 1.5f);
+        }
+        else if (showsFocus (*this))
+            drawFocus (g, area, 4.0f, owner.onScreen);
     }
 
     Segments& owner;
@@ -561,9 +575,17 @@ void Segments::setSubdued (bool shouldBe)
     repaint();
 }
 
+void Segments::setMarked (int index)
+{
+    if (marked == index)
+        return;
+    marked = index;
+    repaint();
+}
+
 void Segments::paint (Graphics& g)
 {
-    g.setColour (theme().control);
+    g.setColour (onScreen ? theme().displayLine : theme().control);
     g.fillRoundedRectangle (getLocalBounds().toFloat(), theme().corner);
 }
 
