@@ -2,16 +2,19 @@
 
 ## 1.2.0 - 2026-12-23, move notes by hand
 
-- **Notes view** in OVT: click **Record**, play the song, and the sung notes appear as blocks on a time line.
+- **Notes view** in OVT: switch from **Graph** to **Notes**, click **Record notes**, play the song, and the sung notes
+  appear as blocks on a time line.
 - **Drag notes** to other pitches, in scale steps or in cents; move where a note begins and ends; split and join notes.
-- **As sung** leaves spoken words alone; **Nearest note** and **Automatic** set or take back a change.
-- **Retune and Vibrato per note**, **My edits** on/off for comparing, undo and redo, and a larger view.
-- Your changes are saved in the song. Notes you do not touch sound as before.
+- **As sung** leaves spoken words alone; **Nearest note** and **Follow scale** set or take back a change.
+- **Retune speed and Vibrato per note**, **My edits** on/off for comparing, undo and redo, and a larger view.
+- Your changes are saved in the song. If the singing no longer matches the notes, your edits pause, with
+  **Move notes to fit** and **Use anyway**.
+- **Better sound:** cleaner jumps between notes in the Live quality mode and steadier loudness on large upward shifts.
 
 Known limits:
 
 - Pitch only: notes cannot be moved in time or changed in length.
-- The song has to be played once with Record on. If you move the audio on the timeline afterwards, record again.
+- The song has to be played once with Record notes on; no sound is recorded, up to 20 minutes of singing.
 - Changes are applied only while the song plays. Not in OVT MIDI.
 - Not yet tried in Logic or Ableton Live by us.
 - The downloads are not signed.

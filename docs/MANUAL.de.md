@@ -276,15 +276,19 @@ aufgenommen und kein Timing verändert, nur die Tonhöhe.
 
 ### Schnellstart
 
-1. In **OVT** auf **Notes** klicken (Schalter **Live | Notes** oben links über der Grafik).
-2. Auf **Record** klicken.
+1. In **OVT** auf **Notes** klicken (Schalter **Graph | Notes** oben links über der Anzeige).
+2. Auf **Record notes** klicken.
 3. Den Song in deinem Musikprogramm abspielen, so dass deine Gesangsspur durch OVT läuft. Die Töne erscheinen als
    Blöcke.
 4. Stoppen. Einen Block nach oben oder unten ziehen.
 5. Nochmal abspielen und anhören.
 
-**Record** bleibt an, bis du es wieder anklickst: Es nimmt immer auf, wenn der Song läuft. Änderst du bei gestopptem
-Song einen Ton, schaltet es sich selbst aus.
+**Record notes** nimmt keinen Ton auf, nur die Töne. Es gilt für **einen Durchlauf** und schaltet sich dann selbst aus:
+wenn der Song stoppt (sobald etwas gesungen wurde), wenn ein Loop von vorn beginnt und sobald du einen Ton änderst,
+rückgängig machst oder **Clear** drückst. Ein Durchlauf, in dem niemand singt, ändert nichts.
+
+**Tipp:** Nimm zuerst deine Stimme in deinem Musikprogramm auf. Spiel sie dann mit eingeschaltetem **Record notes** ab.
+Nimm die Töne nicht auf, während die Stimme selbst aufgenommen wird.
 
 ### Was die Blöcke bedeuten
 
@@ -294,7 +298,7 @@ Song einen Ton, schaltet es sich selbst aus.
 | Akzentfarbe (rot bei Chrome) mit Markierung in der Ecke | von Hand gesetzt |
 | hohl mit gestrichelter Linie, "as sung" | so gelassen, wie du gesungen hast |
 | heller Rahmen drumherum | ausgewählt |
-| nur ein Umriss | von Hand gesetzt, aber **My edits** ist aus |
+| grauer Umriss | von Hand gesetzt, aber **My edits** ist aus oder die Änderungen pausieren |
 
 Der Tonname steht im Block oder daneben, mit Cent, wenn er zwischen zwei Tönen liegt ("Bb +20"). Die dünne graue Linie
 zeigt, was du gesungen hast. Bei geänderten und ausgewählten Tönen zeigt eine zweite Linie ungefähr, wie es klingen wird.
@@ -313,7 +317,7 @@ Der Streifen unten zeigt die ganze Aufnahme; geänderte Töne fallen dort auf.
 | Nachbartöne verbinden | auswählen, **Join** (bei einem Ton: mit dem nächsten) | |
 | genau auf den nächsten Ton legen | **Nearest note** | |
 | lassen wie gesungen | **As sung** | |
-| zurück auf automatisch | Doppelklick oder **Automatic** | Entf oder Rücktaste |
+| wieder der Skala folgen (Änderungen zurücknehmen) | Doppelklick oder **Follow scale** | Entf oder Rücktaste |
 | Ziehen, Schneiden oder Auswahl abbrechen | | Esc |
 | rückgängig / wiederholen | Pfeile in der oberen Leiste | Cmd/Strg + Z; Cmd/Strg + Shift + Z oder Cmd/Strg + Y |
 | in der Zeit scrollen | Mausrad, Trackpad oder der Streifen unten | |
@@ -329,28 +333,44 @@ Ein Rechtsklick auf einen Ton öffnet ein Menü mit den meisten dieser Punkte. *
 
 Sind ein oder mehrere Töne ausgewählt, zeigt das Feld rechts zwei Schieber:
 
-- **Retune** (0 bis 400 ms): wie fest diese Töne auf ihre Höhe gezogen werden. Links Roboter, rechts natürlich.
+- **Retune speed** (0 bis 400 ms): wie schnell diese Töne gestimmt werden. Links Roboter, rechts natürlich.
 - **Vibrato** (-100 bis +100 %): beruhigt (links) oder übertreibt (rechts) das Vibrato in diesen Tönen, zusätzlich zum
   Regler **Natural**.
 
 Beide stehen anfangs auf "as main knob" (wie der Hauptregler). Doppelklick oder das kleine **x** setzt einen Schieber
-zurück. **Retune** gibt es nicht für "as sung"-Töne.
+zurück. Für "as sung"-Töne gibt es beide nicht.
 
 ### My edits, große Ansicht
 
-- **My edits** aus: Du hörst alles wie in Live. Deine Änderungen bleiben erhalten. Gut zum Vergleichen.
+- **My edits** aus: Jeder Ton folgt wieder der Skala, ohne deine Änderungen. Sie bleiben erhalten. Gut zum Vergleichen.
 - Das Pfeile-Symbol rechts in der Werkzeugzeile (**Larger notes**) gibt den Tönen mehr Platz; Klaviatur und die meisten
   Regler sind ausgeblendet, bis du erneut darauf klickst (**Smaller notes**).
 
 ### Nochmal aufnehmen
 
-Nimmst du dieselbe Stelle noch einmal auf (etwa nach einem neuen Take), werden die Töne in diesem Bereich ersetzt. Eine
-Änderung von dir wandert auf den neuen Ton, der den alten am meisten abdeckt. Prüfe solche Stellen nach Gehör.
+Auf **Record notes** klicken und die Stelle noch einmal abspielen. Töne, die du geändert, geteilt oder verbunden hast,
+bleiben, wo dasselbe gesungen wird (oder diesmal niemand singt). Wo anders gesungen wird, werden sie neu geschnitten.
+Töne, die du nie angefasst hast, werden einfach neu erstellt.
+
+### "The singing no longer matches these notes"
+
+OVT vergleicht, was es hört, mit der Aufnahme. Passt beides nicht mehr zusammen, etwa weil du die Audio-Region
+verschoben, das Tempo geändert, einen neuen Take genommen oder ein Preset deines Musikprogramms aus einem anderen Song
+geladen hast, **pausieren** deine Änderungen: Geänderte Blöcke werden zu grauen Umrissen und es erscheint die Meldung
+"The singing no longer matches these notes, so your edits are paused." (Der Gesang passt nicht mehr zu diesen Tönen,
+deshalb pausieren deine Änderungen.) Dann:
+
+- **Move notes to fit** schiebt alle Töne dorthin, wo dieselben Wörter jetzt kommen. Den Knopf gibt es, wenn OVT eine
+  klare Verschiebung findet. Du kannst das rückgängig machen.
+- **Use anyway** wendet deine Änderungen an, obwohl anders gesungen wird.
+- Oder die Töne mit **Record notes** neu aufnehmen.
 
 ### Wo deine Änderungen liegen
 
-Aufnahme und Töne werden **in deinem Song** gespeichert, nicht in Presets. Sie sind für **A** und **B** gleich, und ein
-Preset-Wechsel lässt sie in Ruhe. Speichere dein Projekt wie gewohnt.
+Aufnahme und Töne werden **in deinem Song** gespeichert. Sie sind für **A** und **B** gleich, und die Presets von OVT
+lassen sie in Ruhe. Speichere dein Projekt wie gewohnt. Presets deines **Musikprogramms** (Plug-in-Presets, Channel
+Strips, Racks) enthalten das ganze Plug-in samt Tönen. Ersetzt das Laden deine geänderten Töne, holt **Undo** in OVT sie
+zurück.
 
 ### Tipps für Rap
 
@@ -362,13 +382,12 @@ Preset-Wechsel lässt sie in Ruhe. Speichere dein Projekt wie gewohnt.
 ### Grenzen
 
 - Nur Tonhöhe: Du kannst Töne weder in der Zeit verschieben noch ihre Länge ändern.
-- Der Song muss einmal bei eingeschaltetem **Record** gelaufen sein, und dein Musikprogramm muss dem Plug-in sagen, wo
+- Der Song muss einmal bei eingeschaltetem **Record notes** gelaufen sein, und dein Musikprogramm muss dem Plug-in sagen, wo
   der Song gerade ist.
-- Verschiebst du die Audiodatei danach auf der Zeitleiste (oder änderst das Tempo, so dass sie woanders landet), nimm neu
-  auf.
+- Verschiebt oder ändert sich der Gesang danach, pausieren deine Änderungen (siehe oben).
 - Deine Änderungen wirken nur, während der Song läuft, nicht bei Stopp oder Bypass.
 - Nicht in **OVT MIDI**.
-- Bis zu 20 Minuten Gesang können aufgenommen werden.
+- Bis zu 20 Minuten Gesang können aufgenommen werden; lange Stille zählt nicht mit.
 
 ## 7. Alle Bedienelemente
 
@@ -408,7 +427,7 @@ Eigene Presets liegen auf dem Mac in `~/Library/Audio/Presets/Open Vocal Tune/OV
 
 | Element | Funktion |
 |---|---|
-| Live / Notes | zwischen Live-Ansicht und Tönen von Hand umschalten (Abschnitt 6; nicht in OVT MIDI) |
+| Graph / Notes | zwischen Tonhöhen-Grafik und Tönen von Hand umschalten (Abschnitt 6; nicht in OVT MIDI) |
 | Auto, darunter Natural / Modern / Hard | automatisch einstellen und Stil wählen (Abschnitt 5) |
 | Retune speed (0 bis 400 ms) | wie fest die gehaltene Note auf dem Ton gehalten wird. 0 = sofort (Roboter-Effekt, aber nur, wenn **Transition** auch auf 0 steht), 20 bis 50 ms klingt straff, höher bleibt natürlicher |
 | Tonhöhen-Grafik | breite Linie: gesungen (breiter = lauter); schmale Linie: korrigiert; Blöcke: Zieltöne |
@@ -621,14 +640,14 @@ Bypass aus? Mix und Amount auf 100 %? Steht **Scale** noch auf **Chromatic**? St
 In der MIDI-Variante bei "MIDI": Ohne gehaltene Note gibt es kein Ziel.
 
 **In der Ansicht Notes erscheinen keine Töne.**
-Leuchtet **Record** und läuft der Song wirklich? Spielt deine Gesangsspur (die mit OVT) an der Stelle etwas? "No notes
+Leuchtet **Record notes** und läuft der Song wirklich? Spielt deine Gesangsspur (die mit OVT) an der Stelle etwas? "No notes
 found": eine Stelle aufnehmen, an der jemand singt, mit der passenden **Voice**. "Notes need the position in the song":
 Dein Musikprogramm sagt Plug-ins nicht, wo der Song ist, dort gehen Töne von Hand nicht.
 
 **Ich höre meine Änderungen nicht.**
-Song abspielen (bei Stopp wirken sie nicht). **My edits** an, **Bypass** aus, **Mix** auf 100 %. Hast du die Audiodatei
-auf der Zeitleiste verschoben oder das Tempo geändert? Dann neu aufnehmen. In Logic den Low-Latency-Modus prüfen
-(Abschnitt 9). Wirkt das Timing verschoben: stoppen und neu starten.
+Song abspielen (bei Stopp wirken sie nicht). **My edits** an, **Bypass** aus, **Mix** auf 100 %. Steht da, dass der
+Gesang nicht mehr passt? Dann **Move notes to fit** oder **Use anyway**, oder die Töne neu aufnehmen (Abschnitt 6). In
+Logic den Low-Latency-Modus prüfen (Abschnitt 9). Wirkt das Timing verschoben: stoppen und neu starten.
 
 **OVT MIDI reagiert nicht auf Noten.**
 Prüfen, ob "Tune to" auf MIDI steht, und das Routing aus Abschnitt 2 prüfen.

@@ -265,14 +265,18 @@ you do not touch sound exactly as before. No sound is recorded and no timing is 
 
 ### Quick start
 
-1. In **OVT**, click **Notes** (the **Live | Notes** switch at the top left of the graph).
-2. Click **Record**.
+1. In **OVT**, click **Notes** (the **Graph | Notes** switch at the top left of the display).
+2. Click **Record notes**.
 3. Play the song in your music program, with your vocal track playing through OVT. The notes appear as blocks.
 4. Stop. Drag a block up or down.
 5. Play again and listen.
 
-**Record** stays on until you click it again: it records whenever the song plays. If you change a note while the song is
-stopped, it switches itself off.
+**Record notes** records no sound, only the notes. It covers **one pass** and then switches itself off: when the song
+stops (once something was sung), when a loop comes round, and as soon as you change a note, undo or press **Clear**. A
+pass in which nobody sings changes nothing.
+
+**Tip:** record your voice in your music program first. Then play it back with **Record notes** on. Do not record the
+notes while the voice itself is being recorded.
 
 ### What the blocks mean
 
@@ -282,7 +286,7 @@ stopped, it switches itself off.
 | accent colour (red in Chrome) with a mark in the corner | set by hand |
 | hollow with a broken line, "as sung" | left as you sang it |
 | light ring around it | selected |
-| only an outline | set by hand, but **My edits** is off |
+| grey outline | set by hand, but **My edits** is off or the edits are paused |
 
 The note name is written in or next to the block, with cents if it sits between two notes ("Bb +20"). The thin grey line
 is what you sang. On changed and selected notes, a second line shows roughly how it will come out. The strip at the
@@ -301,7 +305,7 @@ bottom shows the whole recording; changed notes stand out there.
 | join neighbouring notes | select them, **Join** (one note: with the next one) | |
 | put exactly on the nearest note | **Nearest note** | |
 | leave as sung | **As sung** | |
-| back to automatic | double-click, or **Automatic** | Delete or Backspace |
+| follow the scale again (take back your changes) | double-click, or **Follow scale** | Delete or Backspace |
 | cancel a drag, split or selection | | Esc |
 | undo / redo | arrows in the top bar | Cmd/Ctrl + Z; Cmd/Ctrl + Shift + Z or Cmd/Ctrl + Y |
 | scroll in time | mouse wheel, trackpad, or the strip at the bottom | |
@@ -317,28 +321,42 @@ and undo brings them back). The space bar and other keys still go to your music 
 
 With one or more notes selected, the panel on the right shows two sliders:
 
-- **Retune** (0 to 400 ms): how firmly these notes are pulled onto their pitch. Left is robot, right natural.
+- **Retune speed** (0 to 400 ms): how fast these notes are tuned. Left is robot, right natural.
 - **Vibrato** (-100 to +100 %): calms (left) or exaggerates (right) the vibrato in these notes, on top of the
   **Natural** knob.
 
-Both start "as main knob". Double-click or the small **x** takes a slider back. **Retune** is not available for
+Both start "as main knob". Double-click or the small **x** takes a slider back. Neither is available for
 "as sung" notes.
 
 ### My edits, larger view
 
-- **My edits** off: you hear everything as in Live. Your changes are kept. Good for comparing.
+- **My edits** off: every note follows the scale again, without your changes. They are kept. Good for comparing.
 - The arrows icon at the right end of the tool row (**Larger notes**) gives the notes more room; the keyboard and most
   knobs are hidden until you click it again (**Smaller notes**).
 
 ### Record again
 
-Record the same part again (for example after a new take): the notes in that range are replaced. A change you made moves
-to the new note that covers most of the old one. Check such places by ear.
+Click **Record notes** and play the part again. Notes you edited, split or joined stay as they are where the singing is
+the same (or where nobody sings this time). Where the singing is different, they are cut anew. Notes you never touched
+are simply made anew.
+
+### "The singing no longer matches these notes"
+
+OVT compares what it hears with the recording. If they no longer fit, for example because you moved the audio region,
+changed the tempo, used a new take or loaded a preset of your music program that came from another song, your edits are
+**paused**: the blocks you changed turn into grey outlines and the message "The singing no longer matches these notes,
+so your edits are paused." appears. Then:
+
+- **Move notes to fit** shifts all notes to where the same words are now. The button appears when OVT finds a clear
+  shift. You can undo it.
+- **Use anyway** applies your edits although the singing is different.
+- Or record the notes again with **Record notes**.
 
 ### Where your changes are stored
 
-The recording and the notes are saved **in your song**, not in presets. They are the same for **A** and **B**, and
-switching presets leaves them alone. Save the project as usual.
+The recording and the notes are saved **in your song**. They are the same for **A** and **B**, and OVT's own presets
+leave them alone. Save the project as usual. Presets of your **music program** (plug-in presets, channel strips, racks)
+contain the whole plug-in, notes included. If loading one replaces your edited notes, **Undo** in OVT brings them back.
 
 ### Tips for rap
 
@@ -350,11 +368,11 @@ switching presets leaves them alone. Save the project as usual.
 ### Limits
 
 - Pitch only: you cannot move notes in time or change their length.
-- The song must have played once with **Record** on, and your music program has to tell the plug-in where the song is.
-- If you move the audio on the timeline afterwards (or change the tempo so that it lands elsewhere), record again.
+- The song must have played once with **Record notes** on, and your music program has to tell the plug-in where the song is.
+- If the singing moves or changes afterwards, your edits pause (see above).
 - Your changes are applied only while the song plays, not while it is stopped or bypassed.
 - Not available in **OVT MIDI**.
-- Up to 20 minutes of singing can be recorded.
+- Up to 20 minutes of singing can be recorded; long silence does not count.
 
 ## 7. All controls
 
@@ -394,7 +412,7 @@ Your own presets are on the Mac in `~/Library/Audio/Presets/Open Vocal Tune/OVT`
 
 | Element | What it does |
 |---|---|
-| Live / Notes | switch between the live view and editing notes by hand (section 6; not in OVT MIDI) |
+| Graph / Notes | switch between the pitch graph and editing notes by hand (section 6; not in OVT MIDI) |
 | Auto, with Natural / Modern / Hard below | set up automatically and choose the style (section 5) |
 | Retune speed (0 to 400 ms) | how firmly the held note is kept on pitch. 0 = at once (robot effect, but only if **Transition** is 0 as well), 20 to 50 ms sounds tight, higher stays more natural |
 | pitch graph | wide line: sung (wider = louder); thin line: corrected; blocks: target notes |
@@ -607,14 +625,14 @@ Bypass off? Mix and Amount at 100 %? Is **Scale** still on **Chromatic**? Is the
 Logic Low Latency mode off? In the MIDI variant set to "MIDI": without a held note there is no target.
 
 **No notes appear in the Notes view.**
-Is **Record** lit and is the song actually playing? Is your vocal track (the one with OVT) playing something in that
+Is **Record notes** lit and is the song actually playing? Is your vocal track (the one with OVT) playing something in that
 part? "No notes found": record a part where somebody sings, with the right **Voice**. "Notes need the position in the
 song": your music program does not tell plug-ins where the song is, so notes cannot be used there.
 
 **I cannot hear my edits.**
-Play the song (edits do not work while stopped). **My edits** on, **Bypass** off, **Mix** at 100 %. Did you move the
-audio on the timeline or change the tempo? Then record again. In Logic, check the Low Latency mode (section 9). If the
-timing seems off, stop and start playback.
+Play the song (edits do not work while stopped). **My edits** on, **Bypass** off, **Mix** at 100 %. Does it say that the
+singing no longer matches? Then use **Move notes to fit** or **Use anyway**, or record the notes again (section 6). In
+Logic, check the Low Latency mode (section 9). If the timing seems off, stop and start playback.
 
 **OVT MIDI does not react to notes.**
 Check that "Tune to" is set to MIDI, and check the routing in section 2.

@@ -54,8 +54,8 @@ Problemlösung.
 
 Die Oberfläche der Plug-ins ist englisch.
 
-**Töne von Hand verschieben:** auf **Notes** umschalten, **Record** klicken, den Song abspielen, stoppen und ziehen. Du
-kannst Töne auch teilen und verbinden, gesprochene Wörter lassen wie gesungen und Retune und Vibrato pro Ton einstellen.
+**Töne von Hand verschieben:** auf **Notes** umschalten, **Record notes** klicken, den Song abspielen, stoppen und ziehen. Du
+kannst Töne auch teilen und verbinden, gesprochene Wörter lassen wie gesungen und Retune speed und Vibrato pro Ton einstellen.
 Geändert wird nur die Tonhöhe, nicht das Timing ([Handbuch](docs/MANUAL.de.md#6-töne-von-hand-verschieben)).
 
 ![Die Ansicht Notes: gesungene Töne als Blöcke auf einer Zeitleiste, einige von Hand verschoben](docs/images/notes.png)

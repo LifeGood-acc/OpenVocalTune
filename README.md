@@ -49,8 +49,8 @@ Windows. The full [manual](docs/MANUAL.md) covers installing, every control and 
 
 The plug-in interface is in English.
 
-**Move notes by hand:** switch to **Notes**, click **Record**, play the song, stop and drag. You can also split and join
-notes, leave spoken words as sung and set Retune and Vibrato per note. It changes pitch only, not timing
+**Move notes by hand:** switch to **Notes**, click **Record notes**, play the song, stop and drag. You can also split and join
+notes, leave spoken words as sung and set Retune speed and Vibrato per note. It changes pitch only, not timing
 ([manual](docs/MANUAL.md#6-move-notes-by-hand)).
 
 ![The Notes view: sung notes as blocks on a time line, some of them moved by hand](docs/images/notes.png)
