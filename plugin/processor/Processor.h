@@ -4,6 +4,7 @@
 // Threads: everything below that is not marked otherwise belongs to the message thread.
 #include "../ClosingLock.h"
 #include "../ParamIDs.h"
+#include "FitCheck.h"
 #include "MapExchange.h"
 #include "../link/KeyLink.h"
 #include "../../dsp/auto/AutoSetup.h"
@@ -146,7 +147,10 @@ public:
     // Record -> play the song in the host -> notes appear -> move them. The recording and the notes are kept in the session, are the same
     // for A and B, and no preset touches them. `notesChanged` fires (asynchronously) after every change of take, notes or the states below.
     static constexpr bool hasNotes = ! isMidiVariant;
-    void              setNoteRecording (bool);                 // armed: records whenever the host plays; stays on across stops
+    // Armed: records what is sung while the host plays, in ONE pass. It switches itself off when the host stops after something was
+    // recorded, when the host jumps back onto what this pass has recorded already (loop: the first round counts), and with every note edit,
+    // drag, undo, redo and Clear. A pass without any voice changes nothing.
+    void              setNoteRecording (bool);
     bool              noteRecording() const noexcept;
     void              setNotesOn (bool);                       // off = everything sounds as in Live; the edits stay. Kept in the session, default on
     bool              notesOn() const noexcept;
@@ -163,6 +167,14 @@ public:
     void              previewNotes (const NoteList&);
     void              endNoteDrag (const juce::String& name, bool keep = true);
     void              clearNotes();                            // recording and notes; one undo step
+    // Do the notes still belong to what is sung? Compared while the host plays (not offline), if there are edits and they are on. Off = the
+    // voice does not match the recording: the edits are paused, as if switched off, until it fits again.
+    enum class NotesFit { fits, off };
+    NotesFit          notesFit() const noexcept;
+    double            notesShift() const noexcept;             // seconds by which moving all notes would fit, 0 = no clear answer
+    void              shiftNotes (double seconds);             // moves take and notes; one undo step
+    void              useNotesAnyway();                        // apply the edits regardless until the take changes
+    bool              recordingFull() const noexcept;          // 20 minutes are used up
     // The note an automatic one would be pulled to right now: nearest allowed note of key + scale. For display and snapping.
     float             scaleNote (float sungMidi) const noexcept;
     juce::ChangeBroadcaster notesChanged;
@@ -258,44 +270,58 @@ private:
     void saveSettings (juce::XmlElement&) const;
 
     //---------------------------------------------------------------------------------------------- notes, see ProcessorNotes.cpp
-    struct NotesState { std::shared_ptr<const SungTake> take; NoteList list; };
+    struct NotesState { std::shared_ptr<const SungTake> take; NoteList list; bool off = false; double shift = 0.0; };    // off, shift: see notesFit()
     struct NotesStep                                           // what an undo step holds
     {
         NotesState before, after;
-        bool recording = false;                                // `after` is still growing
-        int  session = 0;
+        int session = 0;
     };
     class NotesAction;
-    struct Segment                                             // a stretch of the timeline sung in one recording pass
+    struct Segment                                             // a stretch of the timeline that was played in this pass
     {
         SungTake::Range range, uncut;                          // uncut: new frames that were not made into notes yet
         NoteList fresh;                                        // cut from the recording so far
     };
-    struct Pass                                                // from the first new frame until the host stops, or an edit comes in between
+    // One recording, from the first frame until the host stops or jumps back, or an edit. Until somebody sings it changes nothing: `step` is
+    // nullptr. Then the step is in the history already, and its `after` grows.
+    struct Pass
     {
         std::shared_ptr<NotesStep> step;
         std::vector<Segment> segments;
+        SungTake sung;                                         // what this pass has heard, without long silence
+        std::vector<SungPoint> quiet;                          // the last moment without a voice: kept if a voice follows
+        double voiceEnd = -1.0e9;
         std::uint32_t firstId = 1;
+        int voicedFrames = 0;
     };
-    struct LoadedNotes { SungTake take; NoteList list; std::uint32_t nextId = 1, takeVersion = 0; };
+    struct LoadedNotes { SungTake take; NoteList list; std::uint32_t nextId = 1, takeVersion = 0; bool off = false, anyway = false; double shift = 0.0; };
 
     double readPlayHead (int numSamples) noexcept;             // audio thread. Position of the block, NaN = stopped or unknown
     void collectRecording();                                   // engine -> heardPoints
     void collectRecordingWithLock();
     void dropRecording();
     void pollNotes();
-    void addToPass (const SungPoint*, int count);
-    void addToPass (SungTake::Range);
+    void pollFit (const std::vector<SungPoint>&);
+    void judgeFit();
+    void setFit (bool off, double shift, bool anyway);
+    bool addToPass (const SungPoint*, int count);              // one stretch without a jump. false = the pass is over
+    void feedPass (const std::vector<SungPoint>&);
+    bool roomFor (const std::vector<SungPoint>&);
+    void storeSung (const std::vector<SungPoint>&);
+    SungTake::Range rebuildTake (const Segment&, SungTake::Range);
+    void keepIds (NoteList&);
     void cutPass (bool everything);                            // else one piece of limited length
     void cutSegment (Segment&) const;
-    void finishPass (bool cutFirst);
+    void finishPass();                                         // everything heard so far becomes notes; Record goes off
+    void settlePass();                                         // the same for the notes, but the pass goes on
+    void clearHistory();                                       // after loading a session
     void cancelDrag();
     void adoptLoadedNotes();
     void changeNotes (NoteList&&);
     void changeNotes (const NotesState&);
     std::shared_ptr<const SungTake> sharedTake();
-    NotesState notesState()                                    { return { sharedTake(), noteList }; }
-    void addNotesStep (const juce::String& name, NotesState before, bool recording);
+    NotesState notesState()                                    { return { sharedTake(), noteList, fitOff, fitShift }; }
+    std::shared_ptr<NotesStep> addNotesStep (const juce::String& name, NotesState before, bool recording = false);
     void applyNotesStep (NotesStep&, bool forward);
     void publishNotes();
     void saveNotes (juce::XmlElement& parent) const;           // any thread
@@ -314,13 +340,17 @@ private:
     std::shared_ptr<const SungTake> takeCopy;                  // message thread, for undo; nullptr = the take has changed since
     std::vector<SungPoint> heardPoints;                        // with prepareLock
     std::unique_ptr<Pass> pass;
-    std::vector<SungTake::Range> uncutLeftovers;               // recorded before an edit that came in the middle of a pass
     std::optional<NoteList> beforeDrag;
+    std::optional<NotesState> beforeLoad;                      // until the history is cleared and gets its step "Load"
+    std::shared_ptr<NotesStep> loadStep;                       // the last one
+    FitCheck fitCheck;
     int  notesSession = 0, quietTicks = 0, cutTicks = 0, sleepTicks = 0;
     std::uint32_t seenBlocks = 0;
-    bool shownPlaying = false, shownTime = true;
+    bool shownPlaying = false, shownTime = true, wasPlaying = false;
 
     std::atomic<bool> recordingArmed { false }, notesEnabled { true };
+    std::atomic<bool> fitOff { false }, fitAnyway { false }, fitWanted { false }, takeFull { false };     // see notesFit()
+    std::atomic<double> fitShift { 0.0 };
     std::atomic<bool> playingNow { false }, timeUsable { true }, audioAsleep { false };
     std::atomic<double> heardSeconds { -1.0 };
     std::atomic<std::uint32_t> blockCount { 0 };

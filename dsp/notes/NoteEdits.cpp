@@ -1,4 +1,5 @@
-// Everything that changes a list of notes: re-recording, cutting, joining, moving edges, repairing what a session file brings.
+// Everything that changes a list of notes: re-recording, cutting, joining, moving edges, repairing what a session file brings. Also what
+// re-recording and moving need from a take: erasing, moving, comparing.
 #include "SungCentre.h"
 #include <algorithm>
 #include <cmath>
@@ -13,7 +14,7 @@ constexpr double tiny = 1.0e-9;              // rounding of times, far below a s
 constexpr double farthest = 400.0 * 3600.0;  // seconds; beyond any song
 
 double lengthOf (const Note& n) noexcept { return n.end - n.start; }
-double overlapOf (const Note& a, const Note& b) noexcept { return std::min (a.end, b.end) - std::max (a.start, b.start); }
+template <class B> double overlapOf (const Note& a, const B& b) noexcept { return std::min (a.end, b.end) - std::max (a.start, b.start); }
 
 void takeEdit (Note& to, const Note& from) noexcept
 {
@@ -37,7 +38,165 @@ NoteList::iterator find (NoteList& list, std::uint32_t id) noexcept
 }
 
 bool earlier (const Note& a, const Note& b) noexcept { return a.start < b.start; }
+
+SungTake::Range common (SungTake::Range a, SungTake::Range b) noexcept { return { std::max (a.start, b.start), std::min (a.end, b.end) }; }
 } // namespace
+
+bool isTouched (const Note& n) noexcept { return n.byHand || isEdited (n); }
+
+//------------------------------------------------------------------------------------------------------------------------------------
+void SungTake::erase (Range r)
+{
+    if (r.empty()) return;
+    // The frames that visit() would show for this range.
+    const auto from = std::ceil (r.start / frameSeconds - 1.0e-6), to = std::ceil (r.end / frameSeconds - 1.0e-6);
+
+    std::vector<Chunk> kept;
+    kept.reserve (chunks.size() + 1);
+    for (auto& c : chunks)
+    {
+        const auto size = static_cast<double> (c.frames.size());
+        const auto a = static_cast<std::ptrdiff_t> (std::clamp (from - static_cast<double> (c.first), 0.0, size));
+        const auto b = static_cast<std::ptrdiff_t> (std::clamp (to - static_cast<double> (c.first), 0.0, size));
+        if (a >= b) { kept.push_back (std::move (c)); continue; }
+        if (b < static_cast<std::ptrdiff_t> (c.frames.size()))
+        {
+            Chunk behind { c.first + b, { c.frames.begin() + b, c.frames.end() } };
+            c.frames.resize (static_cast<size_t> (a));
+            if (a > 0) kept.push_back (std::move (c));
+            kept.push_back (std::move (behind));
+        }
+        else if (a > 0)
+        {
+            c.frames.resize (static_cast<size_t> (a));
+            kept.push_back (std::move (c));
+        }
+    }
+    chunks = std::move (kept);
+}
+
+void SungTake::shift (double seconds)
+{
+    const double limit = farthest * 0.25;                    // as add(): +-100 hours
+    if (chunks.empty() || ! (std::abs (seconds) < limit)) return;
+    const auto all = extent();
+    if (all.start + seconds < -limit || all.end + seconds > limit) return;
+    const auto by = std::llround (seconds / frameSeconds);
+    for (auto& c : chunks) c.first += by;
+}
+
+double SungTake::seconds() const noexcept
+{
+    size_t n = 0;
+    for (const auto& c : chunks) n += c.frames.size();
+    return static_cast<double> (n) * frameSeconds;
+}
+
+//------------------------------------------------------------------------------------------------------------------------------------
+SungAgain compareSung (SungTake::Range r, const SungTake& old, const SungTake& now)
+{
+    constexpr double step = SungTake::frameSeconds;
+    constexpr int    late = 8;                               // frames (40 ms): nobody sings twice at the very same moment
+    constexpr float  near = 0.6f;                            // semitones
+    if (r.empty()) return SungAgain::silent;
+
+    std::vector<float> was, is;
+    const auto frames = static_cast<int> (std::min (std::ceil ((r.end - r.start) / step - 1.0e-6), 1.0e6));
+    int oldVoice = 0, newVoice = 0;
+    for (int i = -late; i < frames + late; ++i) was.push_back (old.at (r.start + i * step).midi);
+    for (int i = 0; i < frames; ++i)
+    {
+        is.push_back (now.at (r.start + i * step).midi);
+        newVoice += is.back() >= 0.0f ? 1 : 0;
+        oldVoice += was[static_cast<size_t> (i + late)] >= 0.0f ? 1 : 0;
+    }
+    if (newVoice < std::max (std::min (8, 1 + frames / 3), oldVoice / 7)) return SungAgain::silent;
+
+    int best = 0;
+    for (int lag = -late + 1; lag < late; ++lag)
+    {
+        int fits = 0;
+        for (int i = 0; i < frames; ++i)
+        {
+            const float x = is[static_cast<size_t> (i)];
+            bool hit = false;
+            for (int k = -1; k <= 1; ++k)
+            {
+                const float y = was[static_cast<size_t> (i + late + lag + k)];
+                hit = hit || (y >= 0.0f && std::abs (x - y) < near);
+            }
+            fits += x >= 0.0f && hit ? 1 : 0;
+        }
+        best = std::max (best, fits);
+    }
+    return best >= 0.65 * std::max (oldVoice, newVoice) ? SungAgain::same : SungAgain::other;
+}
+
+NoteList mergeRecording (const NoteList& old, const SungTake& oldTake, const NoteList& fresh, const SungTake& now, SungTake::Range heard,
+                         SungTake::Range range, std::uint32_t& nextId)
+{
+    raise (nextId, old);
+    if (range.empty()) return old;
+
+    // A note at the edge of the pass that ended only because the recording did: now it goes on.
+    const auto wasCutOff = [&] (const Note& n)
+    {
+        const bool atStart = n.end < heard.start + shortestNote;
+        if (! atStart && n.start <= heard.end - shortestNote) return false;
+        const double edge = atStart ? n.end : n.start, outward = atStart ? 1.0 : -1.0;
+        bool goesOn = false;
+        for (double d = 0.0025; d < shortestNote; d += SungTake::frameSeconds)
+        {
+            if (oldTake.at (edge + outward * d).midi >= 0.0f) return false;
+            goesOn = goesOn || now.at (edge + outward * d).midi >= 0.0f;
+        }
+        return goesOn;
+    };
+
+    NoteList kept, rest;
+    for (const auto& n : old)
+    {
+        const bool stays = overlapOf (n, range) > tiny && isTouched (n) && ! wasCutOff (n)
+                        && compareSung (common ({ n.start, n.end }, heard), oldTake, now) != SungAgain::other;
+        (stays ? kept : rest).push_back (n);
+    }
+    if (kept.empty()) return mergeNotes (old, fresh, range, nextId);
+
+    // What the kept notes leave of the new ones. Next to them there may be a hole that was made by hand: where the voice was there before
+    // but no note, there is none now either.
+    NoteList pieces;
+    const auto add = [&] (Note n, double from, double to)
+    {
+        n.start = from;
+        n.end = to;
+        if (lengthOf (n) < shortestNote) return;
+        double covered = 0.0;
+        for (const auto& o : rest) covered += std::max (0.0, overlapOf (o, n));
+        if (covered < 0.5 * lengthOf (n) && compareSung ({ from, to }, oldTake, now) == SungAgain::same) return;
+        n.sung = sungCentre (now, from, to, n.sung);
+        pieces.push_back (n);
+    };
+    auto next = kept.begin();
+    for (const auto& f : fresh)
+    {
+        while (next != kept.end() && next->end <= f.start) ++next;
+        if (next == kept.end() || next->start >= f.end) { pieces.push_back (f); continue; }
+        double from = f.start;
+        for (auto k = next; k != kept.end() && k->start < f.end; ++k)
+        {
+            if (k->start > from) add (f, from, k->start);
+            from = std::max (from, k->end);
+        }
+        if (from < f.end) add (f, from, f.end);
+    }
+
+    auto result = mergeNotes (rest, pieces, range, nextId);
+    result.insert (result.end(), kept.begin(), kept.end());
+    std::stable_sort (result.begin(), result.end(), earlier);
+    return result;
+}
+
+//------------------------------------------------------------------------------------------------------------------------------------
 
 NoteList mergeNotes (const NoteList& old, const NoteList& fresh, SungTake::Range range, std::uint32_t& nextId)
 {
@@ -113,6 +272,7 @@ bool splitNote (NoteList& list, std::uint32_t id, double at, const SungTake& tak
     raise (nextId, list);
     Note left = *n, right = *n;
     left.end = right.start = at;
+    left.byHand = right.byHand = true;
     right.id = nextId++;
     left.sung  = sungCentre (take, left.start, left.end, n->sung);
     right.sung = sungCentre (take, right.start, right.end, n->sung);
@@ -131,6 +291,7 @@ bool joinNotes (NoteList& list, std::uint32_t first, std::uint32_t second, const
     const Note& longer = lengthOf (*b) > lengthOf (*a) + tiny ? *b : *a;
     Note joined = longer;
     joined.id = first;
+    joined.byHand = true;
     joined.start = a->start;
     joined.end = b->end;
     joined.sung = sungCentre (take, joined.start, joined.end, longer.sung);
@@ -161,10 +322,12 @@ bool moveBoundary (NoteList& list, std::uint32_t id, bool startEdge, double to, 
         if (std::abs (other - edge) < 1.0e-6 || (startEdge ? to < other : to > other))
         {
             other = to;
+            neighbour->byHand = true;
             neighbour->sung = sungCentre (take, neighbour->start, neighbour->end, neighbour->sung);
         }
     }
     edge = to;
+    n->byHand = true;
     n->sung = sungCentre (take, n->start, n->end, n->sung);
     return true;
 }

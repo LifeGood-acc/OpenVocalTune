@@ -346,8 +346,9 @@ void Processor::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer
         hostTime = readPlayHead (numSamples);
         noteMaps.update ([this] (const NoteMap* map) noexcept { dsp.setNotes (map); });
         const auto* map = noteMaps.current();
-        dsp.setNotes (map != nullptr && ! map->empty() && notesEnabled.load (std::memory_order_relaxed) ? map : nullptr);
-        dsp.setRecording (recordingArmed.load (std::memory_order_relaxed));
+        const bool apply = notesEnabled.load (std::memory_order_relaxed) && ! fitOff.load (std::memory_order_relaxed);
+        dsp.setNotes (map != nullptr && ! map->empty() && apply ? map : nullptr);
+        dsp.setRecording (recordingArmed.load (std::memory_order_relaxed) || (fitWanted.load (std::memory_order_relaxed) && ! isNonRealtime()));
     }
 
     const auto run = [&] (int from, int to) noexcept
@@ -570,6 +571,9 @@ void Processor::applyValues (const Values& target, bool withGestures)
 
 void Processor::applyStep (const Snapshot& from, const Snapshot& to)
 {
+    if (hasNotes && undoManager.isPerformingUndoRedo())
+        finishPass();
+
     const ScopedEdit se (editDepth);
     auto values = captureValues();
     const auto live = values;
@@ -629,10 +633,7 @@ void Processor::timerCallback()
         loadFactoryPreset (program, true);
 
     if (historyDirty.exchange (false))
-    {
-        heldVoice = heldQuality = {};
-        undoManager.clearUndoHistory();
-    }
+        clearHistory();
 
     if (latencyDirty.exchange (false))
         updateLatency();
@@ -1406,8 +1407,7 @@ void Processor::setStateInformation (const void* data, int size)
 
     if (onMessageThread())
     {
-        heldVoice = heldQuality = {};
-        undoManager.clearUndoHistory();
+        clearHistory();
         updateLatency();
     }
     else

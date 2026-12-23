@@ -31,6 +31,7 @@ struct Note
     float    target = 0.0f;                  // for NoteMode::fixed
     float    retuneMs = -1.0f;               // -1 = as the Retune speed knob; else 0..400. Not for asSung
     float    vibrato = 0.0f;                 // -1..1, added to the Natural knob: damp / boost the vibrato that was sung
+    bool     byHand = false;                 // cut by hand: split, joined, or an edge was moved. Recording the same voice again keeps the cut
 };
 
 using NoteList = std::vector<Note>;          // sorted by start
@@ -46,7 +47,10 @@ public:
 
     void  clear();
     Range add (const SungPoint*, int count);                                    // overwrites; returns what was touched. Ignores garbage (NaN, huge times)
+    void  erase (Range);                                                        // as if never recorded
+    void  shift (double seconds);                                               // moves everything, by whole frames
     bool  empty() const noexcept;
+    double seconds() const noexcept;                                            // recorded frames, at most maxSeconds
     Range extent() const noexcept;                                              // first .. last recorded frame
     bool  recordedAt (double time) const noexcept;
     Frame at (double time) const noexcept;                                      // {-1, 0} where nothing was recorded
@@ -77,6 +81,17 @@ NoteList findNotes (const SungTake&, SungTake::Range);
 // After a new recording: notes inside `range` are replaced by `fresh`; an edited old note hands its edit to the fresh note it mostly overlaps.
 // Notes that only touch the range are kept or trimmed. Numbers new notes from nextId on and raises it.
 NoteList mergeNotes (const NoteList& old, const NoteList& fresh, SungTake::Range, std::uint32_t& nextId);
+
+// What a new recording says about a stretch of an older one. `same`: the same melody at the same time, not necessarily the same performance.
+enum class SungAgain { silent, same, other };
+SungAgain compareSung (SungTake::Range, const SungTake& old, const SungTake& now);
+
+// mergeNotes for a pass that may repeat what was recorded before: notes with an edit or cut by hand stay exactly as they are where the new
+// recording has no voice or the same voice again. `now` holds only what the pass has recorded, `heard` is the stretch it has covered: `range`
+// without what a note held across its edge adds.
+NoteList mergeRecording (const NoteList& old, const SungTake& oldTake, const NoteList& fresh, const SungTake& now, SungTake::Range heard,
+                         SungTake::Range range, std::uint32_t& nextId);
+bool isTouched (const Note&) noexcept;                                           // has an edit or was cut by hand
 
 // Pure edits. Return false (list unchanged) if they make no sense. The result is always sorted and free of overlaps.
 bool splitNote (NoteList&, std::uint32_t id, double at, const SungTake&, std::uint32_t& nextId);     // both parts keep the edit and get a new `sung`

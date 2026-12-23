@@ -399,6 +399,59 @@ void testEdits()
         check (all, "merge: the same recording again keeps every edit");
     }
 
+    {   // cut by hand, and recording again
+        NoteList l { note (1, 0.0, 0.5, 60), note (2, 0.5, 1.0, 64) };
+        std::uint32_t next = 3;
+        check (! isTouched (l[0]) && moveBoundary (l, 1, false, 0.45, take) && l[0].byHand && l[1].byHand, "a shared edge moved: both are cut by hand");
+        l = { note (1, 0.0, 0.5, 60), note (2, 0.5, 1.0, 64), note (3, 1.0, 1.5, 64) };
+        check (joinNotes (l, 1, 2, take) && l[0].byHand && ! l[1].byHand && splitNote (l, 3, 1.2, take, next = 4) && l[1].byHand && l[2].byHand, "joined and split: cut by hand");
+
+        // 60 | 64 | rest | 62, a second each
+        SungTake old, again, other;
+        for (auto* t : { &old, &again }) { add (*t, points (0.0, 200, 60.0f)); add (*t, points (1.0, 200, 64.0f)); add (*t, points (3.0, 200, 62.0f)); }
+        other = again;
+        add (other, points (1.0, 200, 67.0f));
+        const SungTake::Range all { 0.0, 4.0 };
+        check (compareSung ({ 0, 1 }, old, again) == SungAgain::same && compareSung ({ 1, 2 }, old, other) == SungAgain::other && compareSung ({ 2, 3 }, old, again) == SungAgain::silent
+               && compareSung ({ 0, 1 }, old, {}) == SungAgain::silent && compareSung ({ 2.5, 3.5 }, {}, old) == SungAgain::other && compareSung ({ 1, 1 }, old, old) == SungAgain::silent, "compare");
+        const NoteList cut { note (0, 0, 1, 60), note (0, 1, 2, 64), note (0, 3, 4, 62) };
+        NoteList mine { note (1, 0, 1, 60), note (2, 1, 2, 64), note (3, 3, 4, 62) };
+        next = 4;
+        check (splitNote (mine, 1, 0.4, old, next) && moveBoundary (mine, 3, true, 3.3, old) && joinNotes (mine, 4, 2, old), "edits");
+        mine[0].mode = NoteMode::fixed; mine[0].target = 55;
+        mine[1].retuneMs = 5;
+        auto r = mergeRecording (mine, old, cut, again, all, all, next);
+        check (r.size() == mine.size() && std::equal (r.begin(), r.end(), mine.begin(), [] (const Note& a, const Note& b) { return same (a, b) && a.byHand == b.byHand; }), "the same again: nothing changes, holes stay holes");
+        r = mergeRecording (mine, old, {}, {}, all, all, next);
+        check (r.size() == mine.size() && same (r[1], mine[1]), "no voice: nothing changes");
+        r = mergeRecording ({ note (1, 0, 1, 60) }, old, {}, {}, all, all, next);
+        check (r.empty(), "no voice: notes nobody touched go");
+        r = mergeRecording (mine, old, { note (0, 0, 1, 60), note (0, 1, 2, 67), note (0, 3, 4, 62) }, other, all, all, next);
+        check (valid (r, next) && r.size() == 4 && same (r[0], mine[0]) && same (r[3], mine[2]) && ! r[2].byHand && r[2].sung == 67.0f && r[1].start == 0.4, "only what differs is cut anew");
+    }
+    {   // erasing and moving a take
+        SungTake t;
+        add (t, points (0.0, 200, 60.0f));
+        add (t, points (2.0, 200, 61.0f));
+        auto u = t;
+        u.erase ({ 0.5, 2.5 });
+        check (countFrames (u) == 200 && u.recordedAt (0.495) && ! u.recordedAt (0.5) && ! u.recordedAt (2.495) && u.recordedAt (2.5) && near (u.seconds(), 1.0, 1e-9), "erase");
+        u = t;
+        u.erase ({ 0.2, 0.3 });
+        check (countFrames (u) == 380 && u.recordedAt (0.195) && ! u.recordedAt (0.2) && ! u.recordedAt (0.295) && u.recordedAt (0.3) && u.at (2.5).midi == 61.0f, "erase inside");
+        u.erase ({ -kInf, kInf });
+        check (u.empty() && u.seconds() == 0.0, "erase everything");
+        u.erase ({ 0, 1 });
+        u = t;
+        u.erase ({ kNaN, 1 }); u.erase ({ 1, 1 }); u.shift (kNaN); u.shift (1e9);
+        check (countFrames (u) == 400 && u.at (0.5).midi == 60.0f, "nonsense changes nothing");
+        u.shift (1.5);
+        check (countFrames (u) == 400 && ! u.recordedAt (1.495) && u.at (1.5).midi == 60.0f && u.at (3.5).midi == 61.0f, "shift");
+        SungTake back;
+        const auto bytes = u.save();
+        check (back.load (bytes.data(), bytes.size()) && countFrames (back) == 400, "store what was moved");
+    }
+
     // Properties, with random lists
     Rng rng (11);
     for (int round = 0; round < 20000; ++round)
@@ -412,6 +465,14 @@ void testEdits()
         if (round % 11 == 0) next = static_cast<std::uint32_t> (rng.below (5));
         const auto merged = mergeNotes (list, fresh, { a, b }, next);
         check (valid (merged, next), "merge: sorted, no overlap, ids unique");
+        {
+            auto after = next;
+            const SungTake none;
+            const auto again = mergeRecording (list, take, fresh, round % 2 == 0 ? take : none, { a, b }, { a, b }, after);
+            check (valid (again, after), "merge again: sorted, no overlap, ids unique");
+            for (const auto& o : before)
+                if (round % 2 != 0 && isTouched (o)) check (std::any_of (again.begin(), again.end(), [&] (const Note& n) { return same (n, o); }), "merge again: without a voice every edit stays");
+        }
         if (b > a)
             for (const auto& o : before)
             {
