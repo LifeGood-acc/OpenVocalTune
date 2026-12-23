@@ -1,6 +1,7 @@
 // Stand-alone test and measurement program for the PSOLA shifter. Exit code 0 = every hard requirement held.
 // Usage: test_shift_psola            all checks
 //        test_shift_psola wav DIR    additionally writes input/output pairs as 32-bit float WAV
+#include "Sanitized.h"
 #include "../dsp/shift_psola/PsolaShifter.h"
 #include <chrono>
 #include <complex>
@@ -551,7 +552,7 @@ void speed()
                 std::printf ("  %6.0f Hz  shift %4.1f  formant %.1f : %5.2f %%   dearest block %5.2f %% of its duration\n", sr, s, fm, 100 * total,
                              100 * percentile (each, 1.0) / (64 / sr));
                 // 5.2 to 5.8 % were measured on an idle 4-core cloud machine, under 5 % on a Mac. The limit leaves room for slow test machines.
-                if (sr == 48000.0) check (total < 0.09, "CPU", 100 * total, 9);
+                if (sr == 48000.0 && ! kSanitized) check (total < 0.09, "CPU", 100 * total, 9);
             }
 }
 

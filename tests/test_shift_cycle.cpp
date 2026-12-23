@@ -1,6 +1,7 @@
 // Stand-alone test of the cycle shifter on a synthetic voice with a known spectral envelope.
 // Every metric is also taken from the same voice synthesised directly at the target pitch ("ideal"), so the table shows
 // what the shifter adds. Usage: test_shift_cycle [all [a|i|o|rest]]   (all = print every condition; the limits stay the same)
+#include "Sanitized.h"
 #include "../dsp/shift_cycle/CycleShifter.h"
 #include <chrono>
 #include <complex>
@@ -906,7 +907,7 @@ void contracts()
             const double mean = scale * sum / blocks;
             std::printf ("    %6.0f Hz %s  mean %5.2f  p99 block %5.2f  worst block %5.2f\n", sr, qn (q), mean, scale * percentile (best, 0.99), scale * percentile (best, 1.0));
             if (sr < 50000)
-                expect (mean < 9, "mean CPU load (%)", mean, 9);   // about 3.4 % on an idle cloud core; room for a busy build machine
+                if (! kSanitized) expect (mean < 9, "mean CPU load (%)", mean, 9);   // about 3.4 % on an idle cloud core; room for a busy build machine
             if (allocs != 0)
                 expect (false, "allocations inside process", static_cast<double> (allocs), 0);
         }

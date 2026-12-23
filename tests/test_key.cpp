@@ -1,4 +1,5 @@
 // Key analysis: accuracy on generated beats with known keys, tuning, rejection of non-musical input, real-time safety, CPU, threads.
+#include "Sanitized.h"
 #include "../bench/key/KeySynth.h"
 #include "key/KeyAnalyzer.h"
 #include <atomic>
@@ -246,7 +247,7 @@ void realTime()
         const double budget = block / fs;
         std::printf ("     %.0f Hz\n", fs);
         atMost ("allocations on the audio thread", static_cast<double> (gAllocations.load()), 0.0);
-        atMost ("CPU, percent of one core", 100.0 * sum / (budget * static_cast<double> (times.size())), 3.0);
+        if (! kSanitized) atMost ("CPU, percent of one core", 100.0 * sum / (budget * static_cast<double> (times.size())), 3.0);
         atMost ("slowest 64-sample block, percent of its time", 100.0 * *std::max_element (times.begin(), times.end()) / budget, 15.0);
     }
     // The reading side: called from a timer in the editor.
@@ -266,7 +267,7 @@ void realTime()
         (void) a.result();
         spent += std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
     }
-    atMost ("result() with new audio, mean ms", 10.0 * spent, 1.0);
+    if (! kSanitized) atMost ("result() with new audio, mean ms", 10.0 * spent, 1.0);
 }
 
 void threads()

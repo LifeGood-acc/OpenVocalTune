@@ -2,6 +2,7 @@
 // Every missed target is printed. A miss listed in knownShortfall() is reported as SHORTFALL with its number and only turns into a
 // failure (exit code != 0) if it gets worse than the bound given there; any other miss is a FAIL.
 // Arguments: [section] = accuracy | lag | jumps | voicing | robustness | cpu. Environment: OVT_VERBOSE=1 prints single notes.
+#include "Sanitized.h"
 #include "../dsp/pitch/PitchDetector.h"
 #include <chrono>
 #include <complex>
@@ -527,7 +528,7 @@ void testCpu()
             std::printf ("%-7.0f %-10s %10.2f %14.2f %14.2f\n", fs, voiceName (v), load, hop[hop.size() / 2], all[static_cast<size_t> (0.999 * static_cast<double> (all.size()))]);
 #if defined(__OPTIMIZE__) && ! defined(__SANITIZE_ADDRESS__)
             // About 1.3 % on an idle cloud core; the limit leaves room for a busy build machine.
-            if (fs < 50000) check (load < 4.0, std::string (voiceName (v)) + fmt (": CPU %.2f %%", load));
+            if (fs < 50000 && ! kSanitized) check (load < 4.0, std::string (voiceName (v)) + fmt (": CPU %.2f %%", load));
 #endif
         }
 }
