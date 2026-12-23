@@ -3,7 +3,9 @@
 #include "../auto/AutoSetup.h"
 #include "../common/IPitchShifter.h"
 #include "../correct/PitchCorrector.h"
+#include "../notes/Notes.h"
 #include "../pitch/PitchDetector.h"
+#include <limits>
 #include <memory>
 
 namespace ovt
@@ -37,7 +39,18 @@ public:
     int  latencySamples() const noexcept;                     // for the current voice/quality
     int  latencyFor (VoiceType, QualityMode) const noexcept;  // any thread after prepare()
     void noteOn (int) noexcept;  void noteOff (int) noexcept;  void allNotesOff() noexcept;
-    void process (const float* const* in, float* const* out, int numChannels, int numSamples) noexcept; // aliasing ok, numSamples may exceed maxBlock (chunked)
+    // aliasing ok, numSamples may exceed maxBlock (chunked). hostSeconds: place of in[0] on the host's timeline, NaN = stopped or unknown.
+    void process (const float* const* in, float* const* out, int numChannels, int numSamples,
+                  double hostSeconds = std::numeric_limits<double>::quiet_NaN()) noexcept;
+
+    // Notes edited by hand. Audio thread, before process(). The map must outlive its use here; nullptr = none. They count only while the
+    // host plays. A note begins and ends in the output exactly where its start and end are in the input (plus the latency).
+    void setNotes (const NoteMap*) noexcept;
+
+    // Recording what is sung against the host's timeline. setRecording: audio thread. While on and the host plays, one point per 5 ms with
+    // the time the pitch really belongs to (the detector's delay is taken off). popRecording: single consumer, lock-free, room for 60 s.
+    void setRecording (bool) noexcept;
+    int  popRecording (SungPoint* dst, int max) noexcept;
 
     // UI side: single consumer, lock-free. One point every ~10 ms.
     int  popTrace (TracePoint* dst, int max) noexcept;

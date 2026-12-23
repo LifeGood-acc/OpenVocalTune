@@ -138,6 +138,32 @@ public:
     bool                  canUndoAuto() const;                 // it is still the latest undo step
     bool                  undoAuto();
 
+    //---------------------------------------------------------------------------------------------- notes edited by hand
+    // Not in the MIDI variant (hasNotes false: everything below does nothing and returns nothing).
+    // Record -> play the song in the host -> notes appear -> move them. The recording and the notes are kept in the session, are the same
+    // for A and B, and no preset touches them. `notesChanged` fires (asynchronously) after every change of take, notes or the states below.
+    static constexpr bool hasNotes = ! isMidiVariant;
+    void              setNoteRecording (bool);                 // armed: records whenever the host plays; stays on across stops
+    bool              noteRecording() const noexcept;
+    void              setNotesOn (bool);                       // off = everything sounds as in Live; the edits stay. Kept in the session, default on
+    bool              notesOn() const noexcept;
+    bool              hostGivesTime() const noexcept;          // false after playing without a usable timeline position: recording cannot work
+    bool              hostPlaying() const noexcept;
+    double            hostSeconds() const noexcept;            // last known position of what is heard, -1 = none yet. Any thread
+    const SungTake&   sungTake() const noexcept                { return take; }
+    const NoteList&   notes() const noexcept                   { return noteList; }
+
+    // One undo step. `edit` changes the list (Notes.h has the operations) and returns whether it did anything.
+    bool              editNotes (const juce::String& name, const std::function<bool (NoteList&, std::uint32_t& nextId)>& edit);
+    // Dragging: preview as often as you like, everything is heard at once; the end makes one undo step, or none if nothing changed.
+    void              beginNoteDrag();
+    void              previewNotes (const NoteList&);
+    void              endNoteDrag (const juce::String& name, bool keep = true);
+    void              clearNotes();                            // recording and notes; one undo step
+    // The note an automatic one would be pulled to right now: nearest allowed note of key + scale. For display and snapping.
+    float             scaleNote (float sungMidi) const noexcept;
+    juce::ChangeBroadcaster notesChanged;
+
     //---------------------------------------------------------------------------------------------- editor state
     // Kept in the session. (0, 0) = never set, use the default size.
     void                  setEditorSize (int width, int height) noexcept;
@@ -226,6 +252,9 @@ private:
     static juce::File presetFile (const juce::String& name);
     std::unique_ptr<juce::XmlElement> toXml (const Values&, const juce::String& tag) const;
     Values fromXml (const juce::XmlElement&) const;
+
+    SungTake take;                                             // message thread, like the list
+    NoteList noteList;
 
     Engine dsp;
     EngineParams engineParams;                                 // audio thread

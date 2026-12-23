@@ -1,6 +1,7 @@
 #pragma once
 // Public interface fixed by the lead; private members and PitchCorrector.cpp belong to the corrector worker.
 #include "../common/Types.h"
+#include "../notes/Notes.h"
 #include "VoiceKey.h"
 #include <memory>
 
@@ -54,7 +55,8 @@ public:
     void noteOn (int midiNote) noexcept;
     void noteOff (int midiNote) noexcept;
     void allNotesOff() noexcept;
-    CorrectorOutput process (const PitchEstimate&, int hopSamples) noexcept;  // once per detector hop
+    // Once per detector hop. `note`: the edited note this pitch belongs to, nullptr = none (exactly the behaviour without notes).
+    CorrectorOutput process (const PitchEstimate&, int hopSamples, const Note* note = nullptr) noexcept;
 private:
     struct Impl; std::unique_ptr<Impl> impl;
 };
