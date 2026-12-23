@@ -394,10 +394,13 @@ void PushButton::paintButton (Graphics& g, bool over, bool down)
     const auto alpha = isEnabled() ? 1.0f : 0.5f;
     const auto lit = (style == Style::lit && getToggleState()) || style == Style::primary;
     const auto held = onScreen && getToggleState();
-    auto colour = lit && isEnabled() ? theme().accentInk : onScreen ? (over || held ? theme().displayText : theme().displayMuted) : (style == Style::quiet && ! over ? theme().muted : theme().text);
+    const auto framed = onScreen && style == Style::filled;
+    auto colour = lit && isEnabled() ? theme().accentInk : onScreen ? (over || held || framed ? theme().displayText : theme().displayMuted) : (style == Style::quiet && ! over ? theme().muted : theme().text);
 
     if (lit)
         g.setColour (isEnabled() ? (down ? theme().accent.darker (0.15f) : (over ? theme().accent.brighter (0.15f) : theme().accent)) : theme().control);
+    else if (framed)
+        g.setColour (theme().displayLine.interpolatedWith (theme().displayText, down ? 0.4f : over && isEnabled() ? 0.25f : 0.1f));
     else
         g.setColour (down ? theme().controlHi : (onScreen ? theme().displayLine.withAlpha ((over && isEnabled()) || held ? 1.0f : 0.0f) : over && isEnabled() ? theme().controlHi : theme().control.withMultipliedAlpha (style == Style::quiet ? 0.0f : alpha)));
     g.fillRoundedRectangle (area, theme().corner);

@@ -49,7 +49,7 @@ private:
     PitchGraph graph;
     Readout readout;
     std::unique_ptr<NoteEditor> notes;       // not in the MIDI variant
-    std::unique_ptr<Segments> view;          // Live | Notes
+    std::unique_ptr<Segments> view;          // Graph | Notes
     bool notesLarge = false;                 // the Notes view takes the keyboard's and most knobs' place
     Notice latencyNotice, keyNotice, styleNotice;
 

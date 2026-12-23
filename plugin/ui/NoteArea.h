@@ -39,6 +39,8 @@ public:
     void setFollowing (bool);                            // the view keeps up with the song
     bool isFollowing() const noexcept                    { return following; }
     const juce::String& currentHint() const noexcept     { return shownHint; }           // the owner shows it; empty = none
+    bool editsWork() const noexcept                      { return knobs.on; }            // neither switched off nor paused by a different singing
+    bool asksAboutFit() const noexcept;                  // the hint is about that, and an answer is wanted
     void userMovedView();                                // by hand: no longer follows while the song plays
 
     //---------------------------------------------------------------------------------------------- selection and edits
@@ -155,6 +157,7 @@ private:
     Words  emptyWords() const;
     juce::String hint() const;
     void   updateHint();
+    double firstStart (double playPosition) const;
 
     Processor& processor;
     juce::SharedResourcePointer<Fonts> fonts;
@@ -173,7 +176,7 @@ private:
     // The key, and the main knobs
     uint16_t mask = 0x0fff;
     int root = 0;
-    struct Knobs { float retuneMs = 20.0f, transitionMs = 0.0f, amount = 1.0f, natural = 0.0f, tuning = 0.0f; bool bypassed = false, on = true; } knobs;
+    struct Knobs { float retuneMs = 20.0f, transitionMs = 0.0f, amount = 1.0f, natural = 0.0f, tuning = 0.0f; bool bypassed = false, on = true, paused = false; } knobs;
 
     std::vector<Automatic> automatic;                    // parallel to the notes: where the scale would put each
     std::vector<std::uint32_t> selected;                 // sorted

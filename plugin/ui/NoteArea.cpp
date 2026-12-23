@@ -17,6 +17,7 @@ constexpr float fineStep = 0.01f;                              // semitones per 
 constexpr double joinable = 1.0;                               // seconds of rest that joining may bridge
 constexpr float sameCents = 0.005f;
 constexpr int64 tooManyFrames = 10;                            // per pixel; about half a minute in view
+constexpr auto pausedWords = "The singing no longer matches these notes, so your edits are paused.";
 
 String centsText (float pitch)
 {
@@ -312,9 +313,8 @@ void NoteArea::sync()
                 zoomToFit();
             else
             {
-                const auto position = processor.hostSeconds();
                 wantedLength = comfortableView;
-                wantedStart = (all.contains (position) ? position : notes().empty() ? all.getStart() : notes().front().start) - 0.4;
+                wantedStart = firstStart (processor.hostSeconds());
             }
             snapPitch = true;
             start = wantedStart;
@@ -325,6 +325,23 @@ void NoteArea::sync()
     updateSummary();
     repaint();
     changed();
+}
+
+// Where the view begins when it opens: at the play line, but in a silence at the notes that are closest to it
+double NoteArea::firstStart (double position) const
+{
+    constexpr auto before = 0.4;
+    const auto& list = notes();
+    if (list.empty())
+        return (position >= 0.0 && content().contains (position) ? position : content().getStart()) - before;
+    if (position < 0.0)
+        return list.front().start - before;
+    const auto next = (size_t) firstEndingAfter (position);
+    if (next < list.size() && list[next].start < position + 0.8 * comfortableView)
+        return position - before;
+    if (next == list.size() || (next > 0 && position - list[next - 1].end < list[next].start - position))
+        return list[next - 1].end - 0.8 * comfortableView;
+    return list[next].start - before;
 }
 
 void NoteArea::setScale (uint16_t newMask, int newRoot)
@@ -346,9 +363,10 @@ void NoteArea::refreshSettings()
     k.natural = processor.parameter (id::natVibrato) * 0.01f;
     k.tuning = 12.0f * std::log2 (440.0f / jmax (1.0f, processor.parameter (id::concertA)));
     k.bypassed = processor.parameter (id::bypass) >= 0.5f;
-    k.on = processor.notesOn();
+    k.paused = processor.notesOn() && processor.notesFit() == Processor::NotesFit::off;
+    k.on = processor.notesOn() && ! k.paused;
 
-    const auto tie = [] (const Knobs& x) { return std::tie (x.retuneMs, x.transitionMs, x.amount, x.natural, x.tuning, x.bypassed, x.on); };
+    const auto tie = [] (const Knobs& x) { return std::tie (x.retuneMs, x.transitionMs, x.amount, x.natural, x.tuning, x.bypassed, x.on, x.paused); };
     if (tie (k) != tie (knobs))
     {
         if (! exactlyEqual (k.tuning, knobs.tuning))
@@ -399,7 +417,7 @@ void NoteArea::frame (double now)
             viewMoving = false;
         }
     }
-    if (wasRecording && ! recording && ! notes().empty())
+    if (wasRecording && ! recording && ! playing && ! notes().empty())
         if (const auto next = (size_t) firstEndingAfter (start); next >= notes().size() || notes()[next].start > start + length)
             showTime (notes().back().end - 0.8 * length, true);                          // stopped long after the last word
     if (playing != wasPlaying || recording != wasRecording)
@@ -754,9 +772,11 @@ void NoteArea::updateSummary()
 
 String NoteArea::describe (int index) const
 {
+    if (index < 0 || index >= (int) notes().size())
+        return {};                                       // a session loaded meanwhile brought other notes
     const auto& n = notes()[(size_t) index];
     const auto minutes = (int) (n.start / 60.0);
-    return pitchText (pitchOf (index)) + (n.mode == NoteMode::asSung ? ", as sung" : isEdited (n) ? ", changed by hand" : ", automatic")
+    return pitchText (pitchOf (index)) + (n.mode == NoteMode::asSung ? ", as sung" : isEdited (n) ? ", changed by hand" : ", follows the scale")
          + ", at " + (minutes > 0 ? String (minutes) + (minutes == 1 ? " minute " : " minutes ") : String()) + String (n.start - 60.0 * minutes, 1) + " seconds, "
          + String (n.end - n.start, 1) + " seconds long, note " + String (index + 1) + " of " + String ((int) notes().size());
 }
@@ -782,12 +802,14 @@ void NoteArea::moveFocusTo (int index, bool extend)
     if (! extend || ! isSelected (id))
         ids.push_back (id);
     select (std::move (ids), id);
-    reveal (index);
-    announce (describe (index));
+    reveal (indexOf (id));
+    announce (describe (indexOf (id)));
 }
 
 void NoteArea::reveal (int index)
 {
+    if (index < 0 || index >= (int) notes().size())
+        return;
     const auto& n = notes()[(size_t) index];
     const auto begin = viewMoving ? wantedStart : start, shown = viewMoving ? wantedLength : length;
     if (n.start < begin + 0.02 * shown || jmin (n.end, n.start + 0.5 * shown) > begin + 0.98 * shown)
@@ -809,9 +831,6 @@ void NoteArea::reveal (int index)
 void NoteArea::edited()
 {
     everDragged = true;
-    // Whoever moves notes wants to hear them next, not to record again
-    if (processor.noteRecording() && ! processor.hostPlaying())
-        processor.setNoteRecording (false);
 }
 
 void NoteArea::edit (const String& name, const std::function<bool (Note&)>& change)
@@ -863,7 +882,7 @@ void NoteArea::asSung()
 
 void NoteArea::backToAutomatic()
 {
-    edit (selected.size() == 1 ? "Note back to automatic" : "Notes back to automatic", [] (Note& n)
+    edit (selected.size() == 1 ? "Note follows the scale" : "Notes follow the scale", [] (Note& n)
     {
         if (! isEdited (n))
             return false;
@@ -907,8 +926,11 @@ void NoteArea::splitAt (std::uint32_t id, double time)
     {
         edited();
         sync();
-        select ({ right }, right);
-        announce ("Split. " + describe (indexOf (right)));
+        if (const auto i = indexOf (right); i >= 0)
+        {
+            select ({ right }, right);
+            announce ("Split. " + describe (i));
+        }
     }
 }
 
@@ -946,13 +968,14 @@ void NoteArea::joinSelected()
 
 void NoteArea::beginPreview()
 {
+    processor.beginNoteDrag();                           // first: it takes over a session loaded meanwhile
+    sync();
     base = notes();
     basePitch.resize (base.size());
     for (size_t i = 0; i < base.size(); ++i)
         basePitch[i] = pitchOf ((int) i);
     rawMove = shownMove = 0.0f;
     snapsAgainFrom = -1.0f;
-    processor.beginNoteDrag();
     previewing = true;
 }
 
@@ -1078,8 +1101,7 @@ void NoteArea::dragFrame (Point<float> at, bool add)
 
 void NoteArea::nudge (int direction, bool fine)
 {
-    const auto index = indexOf (lead);
-    if (index < 0)
+    if (indexOf (lead) < 0)
         return;
     if (! nudging)
     {
@@ -1087,12 +1109,22 @@ void NoteArea::nudge (int direction, bool fine)
         beginPreview();
         nudging = true;
     }
-    const auto from = basePitch[(size_t) (std::find_if (base.begin(), base.end(), [this] (const Note& n) { return n.id == lead; }) - base.begin())];
+    // Every call of the processor can bring the notes of a session that was loaded meanwhile: look again after each
+    const auto held = std::find_if (base.begin(), base.end(), [this] (const Note& n) { return n.id == lead; });
+    if (held == base.end())
+    {
+        finishEdits();
+        return;
+    }
+    const auto from = basePitch[(size_t) (held - base.begin())];
     const auto now = from + shownMove;
     previewPitch ((fine ? (float) roundToInt (100.0f * now + 10.0f * (float) direction) * 0.01f : nextAllowed (now, direction)) - from);
     startTimer (600);                                    // a series of key presses is one undo step
-    reveal (index);
-    announce (pitchText (pitchOf (index)));
+    if (const auto index = indexOf (lead); index >= 0)
+    {
+        reveal (index);
+        announce (pitchText (pitchOf (index)));
+    }
 }
 
 void NoteArea::beginSetting()
@@ -1210,7 +1242,7 @@ void NoteArea::mouseDown (const MouseEvent& e)
         }
         else
             select ({ pressedId }, pressedId);
-        announce (describe (pressed.index));
+        announce (describe (indexOf (pressedId)));
     }
     else if (pressedId == 0)
     {
@@ -1461,13 +1493,13 @@ void NoteArea::showMenu (Hit hit, Point<float> at)
     {
         menu.addItem (text, enabled, false, [safe, action] { if (safe != nullptr) action (*safe); });
     };
-    if (hit.index >= 0)
+    if (hit.index >= 0 && hit.index < (int) notes().size())
     {
         const auto time = timeFor (at.x);
         const auto& n = notes()[(size_t) hit.index];
         add ("To nearest note", ! summary.allOnNotes, [] (NoteArea& a) { a.toNearestNote(); });
         add ("As sung", ! summary.allAsSung, [] (NoteArea& a) { a.asSung(); });
-        add ("Back to automatic", ! summary.allAutomatic, [] (NoteArea& a) { a.backToAutomatic(); });
+        add ("Follow scale", ! summary.allAutomatic, [] (NoteArea& a) { a.backToAutomatic(); });
         menu.addSeparator();
         add ("Split here", time > n.start + 0.03 && time < n.end - 0.03, [time] (NoteArea& a) { a.splitAt (a.noteAt ({ time, time + 0.001 }), time); });
         add (selected.size() > 1 ? "Join selected notes" : "Join with next note", summary.canJoin, [] (NoteArea& a) { a.joinSelected(); });
@@ -1487,7 +1519,7 @@ String NoteArea::getTooltip()
     const auto hit = hitAt (getMouseXYRelative().toFloat());
     switch (hit.part)
     {
-        case Part::body:      return "Drag up or down to change the note, with Shift in single cents. Double-click or the Delete key lets the plug-in choose again.";
+        case Part::body:      return "Drag up or down to change the note, with Shift in single cents. After a double-click or the Delete key it follows the scale again.";
         case Part::startEdge:
         case Part::endEdge:   return "Drag sideways to move where the note begins or ends.";
         case Part::names:     return "Drag or scroll here to see higher and lower notes.";
@@ -1966,14 +1998,16 @@ void NoteArea::paintReadout (Graphics& g)
 NoteArea::Words NoteArea::emptyWords() const
 {
     if (! processor.hostGivesTime())
-        return { "Notes need the position in the song", "This program does not tell plug-ins where the song is, so notes cannot be recorded here. Live works as always." };
+        return { "Notes need the position in the song", "This program does not tell plug-ins where the song is, so notes cannot be recorded here. The rest works as always." };
     if (processor.noteRecording())
         return processor.hostPlaying() ? Words { "Listening", "Each note appears here as soon as it has been sung." }
                                        : Words { "Press play in your music program", "Each note appears here as soon as it has been sung." };
     if (! processor.sungTake().empty())
-        return { "No notes found", "Press Record and play a part where somebody sings." };
-    return { "Move the notes by hand", "Press Record, then play the song. The notes appear here, and you drag them up or down." };
+        return { "No notes found", "Press Record notes and play a part where somebody sings." };
+    return { "Move the notes by hand", "Press Record notes, then play the song. The notes appear here, and you drag them up or down." };
 }
+
+bool NoteArea::asksAboutFit() const noexcept    { return shownHint == pausedWords; }
 
 String NoteArea::hint() const
 {
@@ -1985,10 +2019,14 @@ String NoteArea::hint() const
         return "Bypassed: you hear the original voice";
     if (! processor.hostGivesTime())
         return "This program does not tell plug-ins where the song is, so your edits cannot be heard here.";
-    if (processor.noteRecording())
+    if (processor.noteRecording() && ! processor.recordingFull())
         return processor.hostPlaying() ? String() : String ("Press play in your music program");
+    if (knobs.paused && ! processor.noteRecording())
+        return pausedWords;
+    if (processor.recordingFull())
+        return "Recording is full (20 minutes). Press Clear to start again.";
     if (! processor.notesOn())
-        return "Your edits are off. You hear the voice as in Live.";
+        return "Your edits are off. Every note follows the scale.";
     return everDragged || std::any_of (notes().begin(), notes().end(), isEdited) ? String() : String ("Drag a note up or down to change it");
 }
 

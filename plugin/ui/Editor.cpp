@@ -161,7 +161,7 @@ MainPanel::MainPanel (Processor& p)
     if constexpr (Processor::hasNotes)
     {
         notes = std::make_unique<NoteEditor> (p);
-        view = std::make_unique<Segments> (StringArray { "Live", "Notes" }, StringArray { "Live view", "Notes view" },
+        view = std::make_unique<Segments> (StringArray { "Graph", "Notes" }, StringArray { "Graph view", "Notes view" },
                                            StringArray { "Shows the voice as it is tuned right now.", "Record what was sung, then move the notes by hand." });
         view->setOnScreen();
         view->onSelect = [this] (int choice)
@@ -427,7 +427,7 @@ void MainPanel::resized()
     if (notes != nullptr)
     {
         notes->setBounds (graph.getBounds().withBottom (notesLarge ? height - 12 : heroBottom));
-        notes->noteBar().setBounds (readout.getBounds());
+        notes->noteBar().setBounds (readout.getBounds().withBottom (notesLarge ? stripBottom : heroBottom));
         view->setBounds (graphLeft + 8, heroTop + 5, NoteEditor::switchWidth, NoteEditor::toolHeight - 10);
     }
 
@@ -488,7 +488,7 @@ void MainPanel::paint (Graphics& g)
     using namespace layout;
     fillBody (g, *this);
     g.setColour (theme().strip);
-    g.fillRect (0, heroBottom, width, stripBottom - heroBottom);
+    g.fillRect (0, heroBottom, notesLarge ? graphLeft : width, stripBottom - heroBottom);
 
     g.setFont (fonts->regular (13.0f));
     g.setColour (theme().muted);

@@ -6,7 +6,7 @@ using namespace juce;
 
 namespace
 {
-constexpr int overviewHeight = 26, hintHeight = 22;
+constexpr int overviewHeight = 26, hintHeight = 22, pausedHeight = 40;
 
 Path recordIcon()
 {
@@ -156,7 +156,7 @@ public:
             for (const auto byHand : { false, true })
                 if (const auto& r = byHand ? columns[(size_t) c].edited : columns[(size_t) c].untouched; r.high >= r.low)
                 {
-                    g.setColour (byHand ? t.accent : t.noteEdge.withAlpha (0.75f));
+                    g.setColour (byHand ? (area.editsWork() ? t.accent : t.displayMuted) : t.noteEdge.withAlpha (0.75f));
                     const auto half = byHand ? 1.75f : 1.0f;
                     g.fillRect (Rectangle<float>::leftTopRightBottom ((float) (c + offset), yFor (r.high) - half, (float) (c + offset + 1), yFor (r.low) + half));
                 }
@@ -214,7 +214,7 @@ NoteEditor::NoteEditor (Processor& p)
       area (p),
       bar (p, area),
       overview (std::make_unique<Overview> (p, area)),
-      record ("Record", "Record notes", {}, PushButton::Style::lit),
+      record ("Record notes", "Record notes", {}, PushButton::Style::lit),
       split ("Split", "Split a note", "Click here, then click the note where you want to cut it.", PushButton::Style::quiet),
       join ("Join", "Join notes", "Makes one note of the selected neighbours. A single note is joined with the next one.", PushButton::Style::quiet),
       farther ({}, "Zoom out", "Shows more of the song. Hold Ctrl or Cmd and scroll to zoom with the mouse.", PushButton::Style::quiet),
@@ -225,7 +225,9 @@ NoteEditor::NoteEditor (Processor& p)
       size ({}, "Larger notes", {}, PushButton::Style::quiet),
       yes ("Delete", "Delete recording and notes", "Deletes the recording and all notes. You can undo this.", PushButton::Style::primary),
       no ("Keep", "Keep recording and notes", "Nothing is deleted.", PushButton::Style::quiet),
-      edits ("My edits", "Turn this off to hear the voice as in Live. Your edits are kept.")
+      moveNotes ("Move notes to fit", "Move notes to fit", {}, PushButton::Style::filled),
+      useAnyway ("Use anyway", "Use anyway", "Your edits work again, although the singing is different.", PushButton::Style::filled),
+      edits ("My edits", "Turn this off to hear the voice without your changes. They are kept.")
 {
     setOpaque (true);
     record.setIcon (recordIcon(), 10.0f, false);
@@ -233,13 +235,15 @@ NoteEditor::NoteEditor (Processor& p)
     closer.setIcon (zoomIcon (true), 12.0f, true);
     fit.setIcon (fitIcon(), 14.0f, true);
     follow.setIcon (followIcon(), 14.0f, true);
-    for (auto* b : { &record, &split, &join, &farther, &closer, &fit, &follow, &clear, &size, &yes, &no })
+    for (auto* b : { &record, &split, &join, &farther, &closer, &fit, &follow, &clear, &size, &yes, &no, &moveNotes, &useAnyway })
     {
         b->setOnScreen();
         addAndMakeVisible (b);
     }
     yes.setVisible (false);
     no.setVisible (false);
+    moveNotes.setVisible (false);
+    useAnyway.setVisible (false);
     edits.setOnScreen();
     addChildComponent (edits);
     addAndMakeVisible (area);
@@ -265,6 +269,21 @@ NoteEditor::NoteEditor (Processor& p)
     closer.onClick = [this] { area.zoomStep (true); };
     fit.onClick = [this] { area.userMovedView(); area.zoomToFit(); };
     follow.onClick = [this] { area.setFollowing (! area.isFollowing()); };
+    moveNotes.onClick = [this]
+    {
+        area.finishEdits();
+        const auto shift = processor.notesShift();
+        processor.shiftNotes (shift);
+        area.sync();
+        area.refreshSettings();
+        area.showTime (area.viewStart() + shift, true);
+    };
+    useAnyway.onClick = [this]
+    {
+        area.finishEdits();
+        processor.useNotesAnyway();
+        area.refreshSettings();
+    };
     size.onClick = [this] { NullCheckedInvocation::invoke (onSize, ! large); };
     clear.onClick = [this] { askToClear (true); };
     no.onClick = [this] { askToClear (false); };
@@ -347,7 +366,7 @@ void NoteEditor::showState()
     const auto something = ! area.content().isEmpty();
     const auto recording = processor.noteRecording();
     record.setToggleState (recording, dontSendNotification);
-    record.setTooltip (recording ? "Recording whenever your music program plays. Click to stop."
+    record.setTooltip (recording ? "Recording ends by itself when the song stops. Click to end it now."
                                  : "Click, then play the song. The sung notes appear as blocks. No sound is recorded, only the notes.");
     edits.setToggleState (processor.notesOn(), dontSendNotification);
     split.setToggleState (area.isSplitting(), dontSendNotification);
@@ -360,18 +379,32 @@ void NoteEditor::showState()
     if (asking && ! something)
         askToClear (false);
 
-    if (hint != area.currentHint())
-    {
-        const auto moved = hint.isEmpty() != area.currentHint().isEmpty();
-        hint = area.currentHint();
-        if (moved)
-            resized();
-        repaint();
-    }
+    showHint();
     if (hasSelection())
         bar.refresh();
     if (std::exchange (hadSelection, hasSelection()) != hasSelection())
         NullCheckedInvocation::invoke (onSelection);
+}
+
+void NoteEditor::showHint()
+{
+    const auto asks = area.asksAboutFit();
+    const auto shift = asks ? processor.notesShift() : 0.0;
+    const auto canMove = std::abs (shift) > 0.0;
+    if (canMove)
+        moveNotes.setTooltip ("The same words come " + String (std::abs (shift), std::abs (shift) < 0.95 ? 2 : 1) + " seconds " + (shift > 0.0 ? "later" : "earlier")
+                              + " than in the recording. This moves all notes there. You can undo it.");
+    const auto more = canMove ? String ("Move the notes to the singing, or record them again.") : asks ? String ("If this is a new take, record the notes again.") : String();
+    if (hint == area.currentHint() && wayOut == more)
+        return;
+    hint = area.currentHint();
+    wayOut = more;
+    moveNotes.setVisible (canMove);
+    if (asks && ! useAnyway.isVisible() && isShowing())
+        AccessibilityHandler::postAnnouncement (hint + " " + wayOut, AccessibilityHandler::AnnouncementPriority::medium);
+    useAnyway.setVisible (asks);
+    resized();
+    repaint();
 }
 
 void NoteEditor::askToClear (bool ask)
@@ -395,27 +428,28 @@ void NoteEditor::resized()
     auto r = getLocalBounds();
     auto tools = r.removeFromTop (toolHeight).reduced (8, 5);
     overview->setBounds (r.removeFromBottom (overviewHeight));
-    hintArea = hint.isEmpty() ? Rectangle<int>() : r.removeFromBottom (hintHeight);
+    hintArea = hint.isEmpty() ? Rectangle<int>() : r.removeFromBottom (wayOut.isEmpty() ? hintHeight : pausedHeight);
     area.setBounds (r);
 
+    auto ways = hintArea.withTrimmedTop (1).reduced (8, 6);
+    useAnyway.setBounds (ways.removeFromRight (84));
+    ways.removeFromRight (4);
+    moveNotes.setBounds (ways.removeFromRight (114));
+
     auto question = tools;
-    tools.removeFromLeft (switchWidth + 10);
-    record.setBounds (tools.removeFromLeft (84));
-    tools.removeFromLeft (12);
+    tools.removeFromLeft (switchWidth + 6);
+    record.setBounds (tools.removeFromLeft (116));
+    tools.removeFromLeft (8);
     edits.setBounds (tools.removeFromLeft (92));
 
-    size.setBounds (tools.removeFromRight (28));
-    tools.removeFromRight (4);
-    clear.setBounds (tools.removeFromRight (48));
-    tools.removeFromRight (6);
-    for (auto* b : { &follow, &fit, &closer, &farther })
-    {
-        b->setBounds (tools.removeFromRight (28));
-        tools.removeFromRight (2);
-    }
-    tools.removeFromRight (6);
-    join.setBounds (tools.removeFromRight (44));
+    size.setBounds (tools.removeFromRight (26));
     tools.removeFromRight (2);
+    clear.setBounds (tools.removeFromRight (46));
+    tools.removeFromRight (4);
+    for (auto* b : { &follow, &fit, &closer, &farther })
+        b->setBounds (tools.removeFromRight (27));
+    tools.removeFromRight (4);
+    join.setBounds (tools.removeFromRight (42));
     split.setBounds (tools.removeFromRight (46));
 
     no.setBounds (question.removeFromRight (52));
@@ -433,7 +467,19 @@ void NoteEditor::paint (Graphics& g)
         g.fillRect (hintArea.withHeight (1));
         g.setColour (theme().displayText);
         g.setFont (fonts->regular (12.5f));
-        g.drawText (hint, hintArea.withTrimmedTop (1), Justification::centred, false);
+        if (wayOut.isEmpty())
+            g.drawText (hint, hintArea.withTrimmedTop (1), Justification::centred, false);
+        else
+        {
+            auto text = hintArea.withTrimmedTop (1).withRight ((moveNotes.isVisible() ? moveNotes : useAnyway).getX() - 4).withTrimmedLeft (8);
+            const auto pause = text.removeFromLeft (17).toFloat().withSizeKeepingCentre (9.0f, 12.0f).translated (-4.0f, 0.0f);
+            g.fillRect (pause.withWidth (3.0f));
+            g.fillRect (pause.withLeft (pause.getRight() - 3.0f));
+            text.reduce (0, 3);
+            g.drawText (hint, text.removeFromTop (text.getHeight() / 2), Justification::centredLeft, false);
+            g.setColour (theme().displayMuted);
+            g.drawText (wayOut, text, Justification::centredLeft, false);
+        }
     }
     if (asking)
     {

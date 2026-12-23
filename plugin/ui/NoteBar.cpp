@@ -59,6 +59,7 @@ void NoteValue::paint (Graphics& g)
     g.setColour ((isMouseOverOrDragging() ? t.text : t.muted).withMultipliedAlpha (alpha));
     g.drawText (getName(), top, Justification::centredLeft, false);
 
+    const auto handleHeight = jlimit (14.0f, 22.0f, area.getHeight() - 9.0f);
     const auto line = area.withSizeKeepingCentre (area.getWidth(), 4.0f);
     g.setColour (t.track.withMultipliedAlpha (alpha));
     g.fillRoundedRectangle (line, 2.0f);
@@ -78,7 +79,7 @@ void NoteValue::paint (Graphics& g)
     }
     if (state.same && state.available)
     {
-        const auto handle = Rectangle<float> (7.0f, 14.0f).withCentre ({ x, line.getCentreY() });
+        const auto handle = Rectangle<float> (0.5f * handleHeight, handleHeight).withCentre ({ x, line.getCentreY() });
         g.setColour (known ? t.text : t.muted);
         if (known)
             g.fillRoundedRectangle (handle, 2.0f);
@@ -95,7 +96,7 @@ void NoteValue::paint (Graphics& g)
     g.drawText (valueText(), foot, Justification::centredLeft, false);
 
     if (showsFocus (*this))
-        drawFocus (g, area.withSizeKeepingCentre (area.getWidth(), 20.0f), 3.0f);         // round the slider, clear of the words
+        drawFocus (g, area.withSizeKeepingCentre (area.getWidth(), handleHeight + 6.0f), 3.0f);         // round the slider, clear of the words
 }
 
 void NoteValue::begin()
@@ -183,8 +184,8 @@ NoteBar::NoteBar (Processor& p, NoteArea& a)
     : processor (p), area (a),
       nearest ("Nearest note", "To nearest note", "Puts each selected note exactly on the nearest note of the key and scale."),
       asSung ("As sung", "As sung", "Leaves the selected notes as they were sung, without correction."),
-      automatic ("Automatic", "Back to automatic", "Lets the plug-in choose the note again and takes back everything set by hand. Double-click on a note or the Delete key does the same."),
-      retune ("Retune", "How fast the selected notes are tuned. Robot is on the left, Natural on the right. Double-click to use the main knob."),
+      automatic ("Follow scale", "Follow scale", "Takes back everything set by hand: the note follows the key and scale again. Double-click on a note or the Delete key does the same."),
+      retune ("Retune speed", "How fast the selected notes are tuned. Robot is on the left, Natural on the right. Double-click to use the main knob."),
       vibrato ("Vibrato", "Calms (left) or exaggerates (right) the vibrato in the selected notes, on top of the Natural knob. Double-click to use only the knob.")
 {
     nearest.onClick = [this] { area.toNearestNote(); };
@@ -203,7 +204,7 @@ NoteBar::NoteBar (Processor& p, NoteArea& a)
         v->onBegin = [this] { area.beginSetting(); };
     retune.onValueChange = [this] { area.setRetune ((float) retune.getValue()); };
     retune.onReset = [this] { area.setRetune (-1.0f); };
-    retune.onFinish = [this] { area.endSetting ("Note retune"); };
+    retune.onFinish = [this] { area.endSetting ("Note retune speed"); };
     vibrato.onValueChange = [this] { area.setVibrato ((float) vibrato.getValue() * 0.01f); };
     vibrato.onReset = [this] { area.setVibrato (0.0f); };
     vibrato.onFinish = [this] { area.endSetting ("Note vibrato"); };
@@ -232,7 +233,7 @@ void NoteBar::refresh()
         newName = noteName (note, false);
         newOctave = noteName (note, true).substring (newName.length());
         const auto offset = (cents > 0 ? "+" : "") + String (cents) + (std::abs (cents) == 1 ? " cent" : " cents");
-        newState = s.mode == NoteMode::asSung ? String ("As sung") : s.mode == NoteMode::automatic ? String ("Automatic") : cents == 0 ? String ("Set by hand") : offset;
+        newState = s.mode == NoteMode::asSung ? String ("As sung") : s.mode == NoteMode::automatic ? String ("Follows the scale") : cents == 0 ? String ("Set by hand") : offset;
     }
     else
     {
@@ -250,16 +251,17 @@ void NoteBar::refresh()
 
 void NoteBar::resized()
 {
-    auto r = getLocalBounds().withTrimmedLeft (12).withTrimmedRight (20).withTrimmedTop (74);
+    const auto tall = getHeight() > 380;                        // beside the large view: more to grab
+    auto r = getLocalBounds().withTrimmedLeft (12).withTrimmedRight (20).withTrimmedTop (tall ? 80 : 74);
     for (auto* b : { &nearest, &asSung, &automatic })
     {
-        b->setBounds (r.removeFromTop (25));
-        r.removeFromTop (4);
+        b->setBounds (r.removeFromTop (tall ? 34 : 25));
+        r.removeFromTop (tall ? 6 : 4);
     }
-    r.removeFromTop (9);
-    retune.setBounds (r.removeFromTop (56));
-    r.removeFromTop (9);
-    vibrato.setBounds (r.removeFromTop (56));
+    r.removeFromTop (tall ? 18 : 9);
+    retune.setBounds (r.removeFromTop (tall ? 70 : 56));
+    r.removeFromTop (tall ? 18 : 9);
+    vibrato.setBounds (r.removeFromTop (tall ? 70 : 56));
 }
 
 void NoteBar::paint (Graphics& g)

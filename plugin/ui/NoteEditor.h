@@ -9,7 +9,7 @@ class NoteEditor final : public juce::Component,
                          private juce::ChangeListener
 {
 public:
-    static constexpr int toolHeight = 36, switchWidth = 104;     // the owner's "Live | Notes" lies over the left end of the tools
+    static constexpr int toolHeight = 36, switchWidth = 108;     // the owner's "Graph | Notes" lies over the left end of the tools
 
     explicit NoteEditor (Processor&);
     ~NoteEditor() override;
@@ -32,16 +32,17 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void showState();
     void askToClear (bool);
+    void showHint();
 
     Processor& processor;
     juce::SharedResourcePointer<Fonts> fonts;
     NoteArea area;
     NoteBar bar;
     std::unique_ptr<Overview> overview;
-    PushButton record, split, join, farther, closer, fit, follow, clear, size, yes, no;
+    PushButton record, split, join, farther, closer, fit, follow, clear, size, yes, no, moveNotes, useAnyway;
     Switch edits;
     bool asking = false, hadSelection = false, stale = false, large = false;
-    juce::String hint;
+    juce::String hint, wayOut;                                   // what is going on, and what can be done about it
     juce::Rectangle<int> hintArea;                               // its own row, so that it never lies over notes
 };
 } // namespace ovt::ui
