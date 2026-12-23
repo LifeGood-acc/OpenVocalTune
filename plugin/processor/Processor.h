@@ -1,0 +1,262 @@
+#pragma once
+// OVT audio processor: the shell between host, DSP engine and editor.
+//
+// Threads: everything below that is not marked otherwise belongs to the message thread.
+#include "../ClosingLock.h"
+#include "../ParamIDs.h"
+#include "../link/KeyLink.h"
+#include "../../dsp/auto/AutoSetup.h"
+#include "../../dsp/auto/VoiceChoice.h"
+#include "../../dsp/engine/Engine.h"
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <functional>
+
+#ifndef OVT_MIDI_VARIANT
+ #define OVT_MIDI_VARIANT 0
+#endif
+
+namespace ovt
+{
+class Processor final : public juce::AudioProcessor,
+                        private juce::AudioProcessorParameter::Listener,
+                        private juce::Timer
+{
+    ClosingLock closingLock;                          // first member, see there
+
+public:
+    static constexpr bool isMidiVariant = OVT_MIDI_VARIANT != 0;
+    static constexpr int  numParameters = 37;
+
+    // `kind` exists for tests and offline comparisons; the plugin uses the default.
+    explicit Processor (ShifterKind kind = ShifterKind::automatic);
+    ~Processor() override;
+
+    //==============================================================================================
+    // For the editor
+
+    // Undo of parameter edits. One entry per gesture (beginChangeGesture .. endChangeGesture) or per performEdit().
+    // Automation from the host is deliberately not recorded. It is a ChangeBroadcaster: listen to refresh undo/redo buttons.
+    // Do NOT pass it to attachments (leave their undo manager argument at nullptr), or edits would be recorded twice.
+    juce::UndoManager undoManager;
+    juce::AudioProcessorValueTreeState apvts;
+
+    Engine& engine() noexcept                         { return dsp; }
+
+    // Several parameter changes as one undo step, e.g. a click on the scale keyboard. Set the parameters inside `edit`,
+    // with setParameter() below or through gestures.
+    void performEdit (const juce::String& name, const std::function<void()>& edit);
+
+    // Sets a parameter to a plain (denormalised) value with a complete host gesture. Choice = index, bool = 0/1.
+    void  setParameter (const juce::String& id, float plainValue);
+    using juce::AudioProcessor::setParameter;                  // legacy overload of the base class, unused
+    float parameter (const juce::String& id) const noexcept;  // plain value, any thread
+
+    // Pitch graph. Single consumer; safe to call at any time, returns 0 before the first prepareToPlay().
+    int popTrace (TracePoint* dst, int max) noexcept;
+    KeyEstimate keyEstimate() const noexcept;                 // confidence 0 before the first prepareToPlay()
+    void requestKeyReset() noexcept;
+
+    // Latency for a mode at the current sample rate in ms, 0 while the sample rate is still unknown.
+    double latencyMs (VoiceType, QualityMode) const noexcept;
+    double latencyMs() const noexcept;                        // for the current voice / quality
+
+    //---------------------------------------------------------------------------------------------- presets
+    // Loading a preset is one undo step and never touches bypass and Key Link. Factory presets also keep key, scale, custom notes, concert A
+    // and the MIDI switch, and change voice type / quality only where the name says so (the user's choice returns with the next
+    // factory preset). User presets hold everything except bypass and Key Link.
+    // Everything here announces itself through `uiChanges`.
+    static int            numFactoryPresets() noexcept;
+    static juce::String   factoryPresetName (int index);
+    static juce::String   factoryPresetCategory (int index);   // for sub-menus, e.g. "Natural"
+    void                  loadFactoryPreset (int index);
+
+    static juce::File     userPresetDirectory();
+    juce::StringArray     userPresetNames() const;             // sorted; reads the directory
+    static bool           isValidPresetName (const juce::String&);
+    bool                  userPresetExists (const juce::String& name) const;
+    juce::Result          saveUserPreset (const juce::String& name);   // overwrites silently: ask first via userPresetExists()
+    juce::Result          loadUserPreset (const juce::String& name);
+    juce::Result          deleteUserPreset (const juce::String& name);
+
+    void                  stepPreset (int delta);              // previous / next through factory, then user presets, wraps around
+    juce::String          currentPresetName() const;
+    bool                  currentPresetIsFactory() const;
+    bool                  isPresetModified() const;            // cheap enough for a UI timer
+
+    //---------------------------------------------------------------------------------------------- A/B
+    int                   currentSlot() const noexcept;        // 0 = A, 1 = B
+    void                  selectSlot (int slot);               // keeps the current settings, recalls the other ones; undoable.
+                                                               // The first visit to B starts from the current sound
+    void                  copyToOtherSlot();
+
+    //---------------------------------------------------------------------------------------------- key from "OVT Key"
+    // With the parameter "keylink" on, an arriving key sets key + scale (and Concert A if the sender asked for it) as one undo step.
+    // Nothing is ever applied on session load. Each arrival raises `serial` and fires `uiChanges`.
+    struct ReceivedKey
+    {
+        int   serial = 0;                                      // 0 = nothing arrived since this instance exists
+        KeyMessage message;
+        bool  changedSomething = false;                        // false: the settings were like that already
+    };
+    ReceivedKey           lastReceivedKey() const              { return received; }
+    bool                  canUndoReceivedKey() const;          // it is still the latest undo step
+    bool                  undoReceivedKey();
+
+    // For instances opened later or with the link off: the last key sent within 12 hours, applied on request only.
+    bool                  sentKey (KeyMessage&) const;         // false = there is none
+    bool                  isUsingSentKey() const;              // key + scale (and Concert A if asked) agree with it already
+    bool                  useSentKey();                        // one undo step; false = there is none
+
+    //---------------------------------------------------------------------------------------------- Auto
+    // startAuto() listens to the voice until enough was heard, then sets voice type, tracking, key + scale, retune, transition, humanize, flex,
+    // amount and natural vibrato as one undo step called "Auto", with or without an open editor. Everything else stays as it is.
+    // Key: the one sent by "OVT Key" if Key Link is on and it belongs to this song as far as one can tell (sent within
+    // autoKeyMaxAgeMs, or used in this very instance before), else the voice's own if that is clear, else unchanged.
+    // Older ones stay on offer through sentKey() / useSentKey().
+    // Loading a session never sets anything and ends a running pass; what was measured is kept in it, so the style can still be changed.
+    juce::int64           autoKeyMaxAgeMs = 2 * 60 * 60 * 1000;   // only tests change it
+    enum class AutoKey { kept, fromBeat, fromVoice };          // kept = the user's key was left alone, the voice alone did not tell
+    struct AutoInfo
+    {
+        bool      active = false;                              // the current settings come from Auto ...
+        bool      edited = false;                              // ... but one of the automatic parameters was changed since
+        AutoStyle style  = AutoStyle::natural;
+        AutoKey   key    = AutoKey::kept;                      // meaningful while active
+        bool      canChangeStyle = false;                      // a voice was measured: applyAuto() works without listening again
+        int       passes = 0;                                  // completed by this instance. Raised even if a pass changed no setting, and
+                                                               // then there is no undo step; not raised by a cancel or a session load
+    };
+    void                  startAuto();                         // again while listening = start over
+    void                  cancelAuto();                        // changes no setting
+    bool                  autoListening() const noexcept       { return autoPending.load(); }   // also while waiting for the host to play
+    AutoResult            autoResult() const;                  // while listening: progress. Afterwards: the measured voice
+    AutoInfo              autoInfo() const;                    // cheap enough for a UI timer
+
+    // Chooses the style. With a measured voice it is applied at once (one undo step, returns true); a key or voice type corrected by
+    // hand survives that. While listening or before the first pass it is only remembered.
+    bool                  applyAuto (AutoStyle);
+    bool                  canUndoAuto() const;                 // it is still the latest undo step
+    bool                  undoAuto();
+
+    //---------------------------------------------------------------------------------------------- editor state
+    // Kept in the session. (0, 0) = never set, use the default size.
+    void                  setEditorSize (int width, int height) noexcept;
+    juce::Point<int>      editorSize() const noexcept;
+
+    // Fires (asynchronously, message thread) when preset name / list, A/B slot or the restored session changed.
+    juce::ChangeBroadcaster uiChanges;
+
+    //==============================================================================================
+    // juce::AudioProcessor
+    const juce::String getName() const override;
+    void prepareToPlay (double sampleRate, int maximumBlock) override;
+    void releaseResources() override                  { resetRequested = true; }
+    void reset() override                             { resetRequested = true; }   // any thread; done at the start of the next block
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlock;
+    using juce::AudioProcessor::processBlockBypassed;
+    juce::AudioProcessorParameter* getBypassParameter() const override;
+
+    bool acceptsMidi() const override                 { return isMidiVariant; }
+    bool producesMidi() const override                { return false; }
+    bool isMidiEffect() const override                { return false; }
+    double getTailLengthSeconds() const override;
+
+    // The factory presets, for AU hosts. A VST3 would turn them into an automatable "Program" parameter that could change the
+    // latency, so there it is a single fixed program. The editor uses loadFactoryPreset() and friends in every format.
+    int getNumPrograms() override                     { return hasPrograms() ? numFactoryPresets() : 1; }
+    int getCurrentProgram() override;
+    void setCurrentProgram (int) override;
+    const juce::String getProgramName (int index) override;
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override                   { return true; }
+
+private:
+    using Values = std::array<float, (size_t) numParameters>;  // plain values in parameter order
+
+    // What an A/B slot or an undo step holds. For the active slot `values` is stale: the parameters are the truth.
+    static constexpr int numAutoParameters = 10;
+    struct AutoMark                                            // "these settings come from Auto"
+    {
+        bool active = false;
+        AutoStyle style = AutoStyle::natural;
+        AutoKey key = AutoKey::kept;
+        std::array<float, (size_t) numAutoParameters> applied {};
+    };
+    struct Sound
+    {
+        Values values {}, presetValues {};                     // presetValues: as loaded, to tell whether it was edited
+        juce::String presetName;
+        int factoryIndex = 0;                                  // -1 = user preset
+        bool used = false;
+        AutoMark autoMark;
+    };
+    struct Snapshot { Sound sound; int slot = 0; };
+    class EditAction;
+
+    void parameterValueChanged (int index, float) override;
+    void parameterGestureChanged (int index, bool starting) override;
+    void timerCallback() override;
+
+    Values captureValues() const noexcept;
+    Snapshot captureSnapshot() const;
+    void applyValues (const Values&, bool withGestures);
+    void applyStep (const Snapshot& from, const Snapshot& to);
+    void performStep (const juce::String& name, const Snapshot& target);
+    void tellHostOfState();
+    bool hasPrograms() const noexcept                 { return wrapperType != wrapperType_VST3; }
+    Values factoryValues (int index, const Values& current);
+    void loadFactoryPreset (int index, bool fromHost);
+    void updateLatency();
+    void applyKey (const KeyMessage&);
+    bool isKeyOfThisSong (const KeyMessage&) const;
+    void pollAuto();
+    void applyAuto (AutoStyle, bool chooseKey);
+    static bool same (const AutoMark&, const AutoMark&) noexcept;
+    bool agreesWith (const KeyMessage&) const;
+    void refreshEngineParams (bool forceBypass) noexcept;
+    void render (juce::AudioBuffer<float>&, const juce::MidiBuffer&, bool forceBypass) noexcept;
+    static juce::File presetFile (const juce::String& name);
+    std::unique_ptr<juce::XmlElement> toXml (const Values&, const juce::String& tag) const;
+    Values fromXml (const juce::XmlElement&) const;
+
+    Engine dsp;
+    EngineParams engineParams;                                 // audio thread
+    std::array<juce::RangedAudioParameter*, (size_t) numParameters> params {};
+    std::array<const std::atomic<float>*, (size_t) numParameters> raw {};
+    Values defaults {};
+
+    mutable juce::CriticalSection prepareLock;                         // prepareToPlay() against the editor's engine calls; never the audio thread
+    std::atomic<bool> prepared { false }, latencyDirty { false }, historyDirty { false }, resetRequested { false };
+    std::atomic<double> tailSeconds { 0.5 };
+    std::atomic<int>  pendingProgram { -1 }, currentProgram { 0 };
+    std::atomic<int>  editorWidth { 0 }, editorHeight { 0 };
+
+    // Edit recording
+    int  editDepth = 0;
+    bool hostChange = false;                                   // applying a program chosen by the host: no gestures
+    Values gestureStart {};
+    std::array<bool, (size_t) numParameters> inGesture {};
+
+    // Presets and A/B. Locked because hosts save and restore on any thread.
+    mutable juce::CriticalSection stateLock;
+    std::array<Sound, 2> slots;
+    std::atomic<int> slot { 0 };
+    int autoPasses = 0;
+    AutoResult measuredVoice;                                  // ready = there is one
+    std::atomic<bool> autoPending { false };
+    ReceivedKey received;
+    long long usedKeySentAt = 0;                               // the last sent key this instance has applied, 0 = none
+    KeyLink keyLink;
+    struct Held { float user = -1.0f, preset = -1.0f; } heldVoice, heldQuality;   // see factoryValues()
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Processor)
+};
+} // namespace ovt

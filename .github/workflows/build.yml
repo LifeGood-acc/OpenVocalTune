@@ -1,0 +1,271 @@
+name: build
+
+# The macOS and Windows builds are slow, so they do not run on every push:
+#   push to main                          -> Linux only
+#   push with [mac] in the commit message -> macOS only
+#   push of a tag v1.2.3                  -> all three, then a GitHub release with the Mac and Windows downloads
+#   manual run ("Run workflow")           -> Linux with sanitizers, macOS, Windows, or only the chosen one
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths-ignore: ["docs/**", "*.md", "LICENSE"]
+  workflow_dispatch:
+    inputs:
+      only:
+        description: System to build
+        type: choice
+        default: all
+        options: [all, linux, macos, windows]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JUCE_REF: ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a # JUCE 9.0.7
+  PLUGINVAL_URL: https://github.com/Tracktion/pluginval/releases/download/v1.0.4
+
+jobs:
+  linux:
+    name: Linux VST3 + tests
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "linux"]'), inputs.only) || github.event_name == 'push' && !contains(github.event.head_commit.message, '[mac]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: juce-framework/JUCE
+          ref: ${{ env.JUCE_REF }}
+          path: external/JUCE
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xvfb shellcheck libasound2-dev libx11-dev libxcomposite-dev \
+            libxcursor-dev libxext-dev libxi-dev libxinerama-dev libxrandr-dev libxrender-dev libfreetype-dev \
+            libfontconfig1-dev libcurl4-openssl-dev libgl1-mesa-dev
+
+      - name: Packaging script checks
+        run: |
+          shellcheck -S warning -x -P "$GITHUB_WORKSPACE" packaging/*.sh packaging/*.command
+          bash packaging/test_scripts.sh
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOVT_BUILD_TESTS=ON -DOVT_BUILD_TOOLS=ON -DJUCE_DIR="$GITHUB_WORKSPACE/external/JUCE"
+          cmake --build build
+
+      - name: Tests
+        run: xvfb-run -a ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: pluginval (strictness 10)
+        run: |
+          curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Linux.zip"
+          echo "c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352  pluginval.zip" | sha256sum -c -
+          unzip -q pluginval.zip
+          mkdir -p out
+          find build -type d -name '*.vst3' -path '*_artefacts/*' -prune -exec cp -R {} out/ \;
+          . packaging/lib.sh
+          for name in "${PRODUCTS[@]}"; do
+            add_notices "$PWD/out/$name.vst3"
+            xvfb-run -a ./pluginval --strictness-level 10 --timeout-ms 600000 --validate "$PWD/out/$name.vst3"
+          done
+          tar -czf OVT-Linux-VST3.tar.gz -C out .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OVT-Linux-VST3
+          path: OVT-Linux-VST3.tar.gz
+          if-no-files-found: error
+
+      # DSP core only, same job to save a second build.
+      - name: DSP tests with sanitizers
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          for sanitize in address,undefined thread; do
+            cmake -S dsp -B "build-san-$sanitize" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOVT_BUILD_TESTS=ON -DOVT_SANITIZE="$sanitize"
+            cmake --build "build-san-$sanitize" --parallel 4
+            ctest --test-dir "build-san-$sanitize" --output-on-failure --no-tests=error
+          done
+
+  macos:
+    name: macOS universal (AU + VST3, auval, pluginval, pkg)
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "macos"]'), inputs.only) || github.event_name == 'push' && contains(github.event.head_commit.message, '[mac]') }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      OVT_BUILD_DIR: ${{ github.workspace }}/build-mac
+      OVT_NONINTERACTIVE: "1"
+      OVT_YES: "1"
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      CMAKE_OBJC_COMPILER_LAUNCHER: ccache
+      CMAKE_OBJCXX_COMPILER_LAUNCHER: ccache
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: juce-framework/JUCE
+          ref: ${{ env.JUCE_REF }}
+          path: external/JUCE
+
+      # A raised version per build: Logic caches plug-ins by version. MAJOR.MINOR come from CMakeLists.txt, the rest
+      # from the run number (one byte per part in the Audio Unit version). See packaging/version.cmake.
+      - name: Version of this build
+        run: |
+          base="$(sed -n 's/^project *(OVT VERSION \([0-9]*\.[0-9]*\).*/\1/p' CMakeLists.txt)"
+          test -n "$base"
+          major="${base%.*}"
+          minor="${base#*.}"
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then   # a release: exactly the version of the tag
+            grep -q "^project (OVT VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt || { echo "tag and CMakeLists.txt differ"; exit 1; }
+            echo "OVT_BUILD_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          echo "OVT_BUILD_VERSION=$major.$(( minor + GITHUB_RUN_NUMBER / 256 )).$(( GITHUB_RUN_NUMBER % 256 ))" >> "$GITHUB_ENV"
+
+      - name: Compiler cache
+        run: brew list ccache >/dev/null 2>&1 || brew install ccache
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-macos-${{ github.run_id }}
+          restore-keys: ccache-macos-
+
+      # Exercises the same script a user runs: universal build, signing, install, auval.
+      - name: Build, install, auval
+        id: build
+        run: JUCE_DIR="$GITHUB_WORKSPACE/external/JUCE" bash packaging/build_mac.command
+
+      - name: Build remaining targets and run tests
+        run: |
+          cmake -S . -B "$OVT_BUILD_DIR" -DOVT_BUILD_TESTS=ON -DOVT_BUILD_TOOLS=ON
+          cmake --build "$OVT_BUILD_DIR" --config Release --parallel 3
+          ctest --test-dir "$OVT_BUILD_DIR" --output-on-failure --no-tests=error
+
+      - name: pluginval (strictness 10)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_macOS.zip"
+          echo "3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f  pluginval.zip" | shasum -a 256 -c -
+          unzip -q pluginval.zip
+          P="$HOME/Library/Audio/Plug-Ins"
+          for plugin in "$P/VST3/OVT.vst3" "$P/VST3/OVT MIDI.vst3" "$P/VST3/OVT Key.vst3" \
+                        "$P/Components/OVT.component" "$P/Components/OVT MIDI.component" "$P/Components/OVT Key.component"; do
+            ./pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --timeout-ms 600000 --validate "$plugin"
+            codesign --verify --strict "$plugin"
+          done
+
+      # The package is kept even if a later check failed, so that it can be examined; the job is red then.
+      - name: Installer package (unsigned)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          bash packaging/make_pkg.sh
+          pkgutil --expand-full dist/*.pkg expanded-pkg
+          for notice in LICENSE OFL.txt THIRD_PARTY.md NOTICES.txt; do
+            test "$(find expanded-pkg -path "*/Contents/Resources/$notice" | wc -l)" -eq 6
+          done
+          ccache --show-stats
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: OVT-macOS-pkg-${{ env.OVT_BUILD_VERSION }}
+          path: dist/*.pkg
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: OVT-macOS-logs
+          path: build-mac/*.log
+
+  windows:
+    name: Windows VST3
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' && contains(fromJSON('["all", "windows"]'), inputs.only) }}
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: juce-framework/JUCE
+          ref: ${{ env.JUCE_REF }}
+          path: external/JUCE
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -A x64 -DOVT_BUILD_TESTS=ON -DOVT_BUILD_TOOLS=ON -DJUCE_DIR="$(cygpath -m "$GITHUB_WORKSPACE")/external/JUCE"
+          cmake --build build --config Release --parallel 4
+
+      - name: Tests
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+      - name: pluginval (strictness 10)
+        if: ${{ !cancelled() }}   # also after failed tests: one run should show everything
+        run: |
+          curl -sSfL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Windows.zip"
+          echo "c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab *pluginval.zip" | sha256sum -c -
+          /c/Windows/System32/tar.exe -xf pluginval.zip   # there is no unzip on this image
+          mkdir -p out
+          find build -type d -name '*.vst3' -path '*_artefacts/*' -prune -exec cp -R {} out/ \;
+          . packaging/lib.sh
+          for name in "${PRODUCTS[@]}"; do
+            add_notices "$PWD/out/$name.vst3"
+            ./pluginval.exe --strictness-level 10 --timeout-ms 600000 --validate "$(cygpath -w "$PWD/out/$name.vst3")" | tee pluginval.log
+            grep -q SUCCESS pluginval.log   # it is a GUI program: do not rely on the exit code alone
+            if grep -qaiE 'vcruntime140|msvcp140' "$PWD/out/$name.vst3/Contents/x86_64-win/$name.vst3"; then
+              echo "$name needs the Visual C++ runtime"; exit 1
+            fi
+          done
+          cp packaging/README-Windows.txt out/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: OVT-Windows-VST3
+          path: out/
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write   # creates the release
+      actions: read     # reads the downloads of this run
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Collect the downloads and publish
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh run download "$GITHUB_RUN_ID" --dir in
+          mkdir -p out
+          cp in/OVT-macOS-pkg-*/*.pkg "out/OVT-$version-macOS.pkg"
+          (cd in/OVT-Windows-VST3 && zip -qr "$GITHUB_WORKSPACE/out/OVT-$version-Windows-VST3.zip" .)
+          (cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          # The section of this version in CHANGELOG.md is the text of the release.
+          awk -v v="$version" '/^## / { on = index($0, v) > 0; next } on' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then   # the tag was made with the release form on GitHub
+            gh release upload "$GITHUB_REF_NAME" out/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --prerelease --title "OVT $version" --notes-file notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" out/* --verify-tag --prerelease --title "OVT $version" --notes-file notes.md
+          fi
