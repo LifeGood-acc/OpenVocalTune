@@ -201,6 +201,8 @@ void Processor::prepareToPlay (double sampleRate, int maximumBlock)
 {
     {
         const juce::ScopedLock sl (prepareLock);
+        collectRecordingWithLock();                                // what was sung up to now, before the engine starts anew
+        blockRate = sampleRate;
         dsp.prepare (sampleRate, juce::jmax (1, maximumBlock), juce::jlimit (1, 2, getMainBusNumInputChannels()));
         refreshEngineParams (false);
         dsp.setParams (engineParams);
@@ -337,13 +339,24 @@ void Processor::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer
     for (int ch = 0; ch < channels; ++ch)
         data[ch] = buffer.getWritePointer (ch);
 
+    double hostTime = std::numeric_limits<double>::quiet_NaN();
+
+    if constexpr (hasNotes)
+    {
+        hostTime = readPlayHead (numSamples);
+        noteMaps.update ([this] (const NoteMap* map) noexcept { dsp.setNotes (map); });
+        const auto* map = noteMaps.current();
+        dsp.setNotes (map != nullptr && ! map->empty() && notesEnabled.load (std::memory_order_relaxed) ? map : nullptr);
+        dsp.setRecording (recordingArmed.load (std::memory_order_relaxed));
+    }
+
     const auto run = [&] (int from, int to) noexcept
     {
         if (to <= from || channels == 0)
             return;
 
         float* out[2] { data[0] + from, channels > 1 ? data[1] + from : nullptr };
-        dsp.process (out, out, channels, to - from);
+        dsp.process (out, out, channels, to - from, hostTime + from / blockRate);
     };
 
     int position = 0;
@@ -390,6 +403,15 @@ void Processor::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer
         else
             buffer.clear (ch, 0, numSamples);
     }
+
+    // A bounce can be so fast, or keep the message thread so busy, that the engine's buffer overflows before the timer comes. This is no
+    // real-time thread then: it may wait and allocate.
+    if constexpr (hasNotes)
+        if (isNonRealtime() && recordingArmed.load (std::memory_order_relaxed) && (hostClock.sinceCollected += numSamples / blockRate) > 10.0)
+        {
+            hostClock.sinceCollected = 0.0;
+            collectRecording();
+        }
 }
 
 //==================================================================================================
@@ -616,6 +638,7 @@ void Processor::timerCallback()
         updateLatency();
 
     pollAuto();
+    pollNotes();
 }
 
 //==================================================================================================
@@ -1243,10 +1266,17 @@ Processor::Values Processor::fromXml (const juce::XmlElement& xml) const
 
 void Processor::getStateInformation (juce::MemoryBlock& destination)
 {
+    juce::XmlElement xml (stateTag);
+    saveSettings (xml);
+    saveNotes (xml);                                               // may take a moment after a recording: not with stateLock held
+    copyXmlToBinary (xml, destination);
+}
+
+void Processor::saveSettings (juce::XmlElement& xml) const
+{
     const juce::ScopedLock sl (stateLock);
     const auto now = captureSnapshot();
 
-    juce::XmlElement xml (stateTag);
     xml.setAttribute ("version", stateVersion);
     xml.setAttribute ("engine", engineVersion);
     xml.setAttribute ("slot", now.slot);
@@ -1286,8 +1316,6 @@ void Processor::getStateInformation (juce::MemoryBlock& destination)
         v->setAttribute ("scale", (int) measuredVoice.keyFromVoice.scale);
         visitMeasurement (measuredVoice, [&] (const char* name, float value, float, float) { v->setAttribute (name, (double) value); });
     }
-
-    copyXmlToBinary (xml, destination);
 }
 
 void Processor::setStateInformation (const void* data, int size)
@@ -1372,6 +1400,7 @@ void Processor::setStateInformation (const void* data, int size)
         pendingProgram = -1;
     }
 
+    loadNotes (*xml);
     setEditorSize (xml->getIntAttribute ("editorWidth"), xml->getIntAttribute ("editorHeight"));
     applyValues (values, false);
 

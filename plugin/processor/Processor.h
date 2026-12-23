@@ -4,12 +4,15 @@
 // Threads: everything below that is not marked otherwise belongs to the message thread.
 #include "../ClosingLock.h"
 #include "../ParamIDs.h"
+#include "MapExchange.h"
 #include "../link/KeyLink.h"
 #include "../../dsp/auto/AutoSetup.h"
 #include "../../dsp/auto/VoiceChoice.h"
 #include "../../dsp/engine/Engine.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <functional>
+#include <limits>
+#include <optional>
 
 #ifndef OVT_MIDI_VARIANT
  #define OVT_MIDI_VARIANT 0
@@ -252,9 +255,82 @@ private:
     static juce::File presetFile (const juce::String& name);
     std::unique_ptr<juce::XmlElement> toXml (const Values&, const juce::String& tag) const;
     Values fromXml (const juce::XmlElement&) const;
+    void saveSettings (juce::XmlElement&) const;
 
-    SungTake take;                                             // message thread, like the list
+    //---------------------------------------------------------------------------------------------- notes, see ProcessorNotes.cpp
+    struct NotesState { std::shared_ptr<const SungTake> take; NoteList list; };
+    struct NotesStep                                           // what an undo step holds
+    {
+        NotesState before, after;
+        bool recording = false;                                // `after` is still growing
+        int  session = 0;
+    };
+    class NotesAction;
+    struct Segment                                             // a stretch of the timeline sung in one recording pass
+    {
+        SungTake::Range range, uncut;                          // uncut: new frames that were not made into notes yet
+        NoteList fresh;                                        // cut from the recording so far
+    };
+    struct Pass                                                // from the first new frame until the host stops, or an edit comes in between
+    {
+        std::shared_ptr<NotesStep> step;
+        std::vector<Segment> segments;
+        std::uint32_t firstId = 1;
+    };
+    struct LoadedNotes { SungTake take; NoteList list; std::uint32_t nextId = 1, takeVersion = 0; };
+
+    double readPlayHead (int numSamples) noexcept;             // audio thread. Position of the block, NaN = stopped or unknown
+    void collectRecording();                                   // engine -> heardPoints
+    void collectRecordingWithLock();
+    void dropRecording();
+    void pollNotes();
+    void addToPass (const SungPoint*, int count);
+    void addToPass (SungTake::Range);
+    void cutPass (bool everything);                            // else one piece of limited length
+    void cutSegment (Segment&) const;
+    void finishPass (bool cutFirst);
+    void cancelDrag();
+    void adoptLoadedNotes();
+    void changeNotes (NoteList&&);
+    void changeNotes (const NotesState&);
+    std::shared_ptr<const SungTake> sharedTake();
+    NotesState notesState()                                    { return { sharedTake(), noteList }; }
+    void addNotesStep (const juce::String& name, NotesState before, bool recording);
+    void applyNotesStep (NotesStep&, bool forward);
+    void publishNotes();
+    void saveNotes (juce::XmlElement& parent) const;           // any thread
+    void loadNotes (const juce::XmlElement& parent);           // any thread
+
+    // Take and list are read by the message thread freely; it holds notesLock while it changes them, others while they read them.
+    SungTake take;
     NoteList noteList;
+    std::uint32_t nextNoteId = 1;
+    mutable juce::CriticalSection notesLock;                   // never held together with another lock, never by the audio thread
+    std::uint32_t takeVersion = 0, versionCounter = 0;         // with notesLock
+    std::unique_ptr<LoadedNotes> loadedNotes;                  // with notesLock: from a session, until the message thread takes it over
+    mutable juce::String encodedTake;                          // with notesLock, belongs to encodedVersion
+    mutable std::uint32_t encodedVersion = 0;
+    MapExchange<NoteMap> noteMaps;                             // publish() with notesLock
+    std::shared_ptr<const SungTake> takeCopy;                  // message thread, for undo; nullptr = the take has changed since
+    std::vector<SungPoint> heardPoints;                        // with prepareLock
+    std::unique_ptr<Pass> pass;
+    std::vector<SungTake::Range> uncutLeftovers;               // recorded before an edit that came in the middle of a pass
+    std::optional<NoteList> beforeDrag;
+    int  notesSession = 0, quietTicks = 0, cutTicks = 0, sleepTicks = 0;
+    std::uint32_t seenBlocks = 0;
+    bool shownPlaying = false, shownTime = true;
+
+    std::atomic<bool> recordingArmed { false }, notesEnabled { true };
+    std::atomic<bool> playingNow { false }, timeUsable { true }, audioAsleep { false };
+    std::atomic<double> heardSeconds { -1.0 };
+    std::atomic<std::uint32_t> blockCount { 0 };
+    struct HostClock                                           // audio thread
+    {
+        double last = std::numeric_limits<double>::quiet_NaN(), lastLength = 0.0;
+        double frozen = 0.0, running = 0.0;                    // seconds: position stands still while playing / moves while stopped
+        double sinceCollected = 0.0;
+    } hostClock;
+    double blockRate = 44100.0;
 
     Engine dsp;
     EngineParams engineParams;                                 // audio thread

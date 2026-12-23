@@ -3,6 +3,7 @@
 #include "../plugin/processor/Processor.h"
 #include "../plugin/processor/Parameters.h"
 #include "../plugin/processor/Presets.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +47,7 @@ extern "C"
 constexpr bool countsMalloc = true;
 #else
 void* operator new (size_t n)                  { countAllocation(); if (auto* p = std::malloc (n)) return p; throw std::bad_alloc(); }
+void* operator new (size_t n, const std::nothrow_t&) noexcept   { countAllocation(); return std::malloc (n); }   // the sanitizers bring one of their own
 void  operator delete (void* p) noexcept          { if (p != nullptr) countAllocation(); std::free (p); }
 void  operator delete (void* p, size_t) noexcept  { if (p != nullptr) countAllocation(); std::free (p); }
 constexpr bool countsMalloc = false;
@@ -1358,6 +1360,935 @@ void testEditorSide()
     CHECK (p.latencyMs() > 0.0 && std::abs (p.latencyMs() - 1000.0 * p.getLatencySamples() / 48000.0) < 1.0e-9, "latency in ms");
 }
 
+//==================================================================================================
+// Notes edited by hand
+
+// A host's timeline, as an AU or VST3 wrapper reports it.
+struct Transport final : juce::AudioPlayHead
+{
+    enum class Kind { samples, seconds, nothing, noTime, garbage };
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        if (kind == Kind::nothing)
+            return {};
+
+        PositionInfo info;
+        info.setIsPlaying (playing);
+        if (kind == Kind::samples) info.setTimeInSamples (position + origin);
+        if (kind == Kind::seconds) info.setTimeInSeconds ((double) (position + origin) / rate);
+        if (kind == Kind::garbage) info.setTimeInSeconds (std::numeric_limits<double>::infinity());
+        return info;
+    }
+
+    Kind kind = Kind::samples;
+    bool playing = false;
+    juce::int64 position = 0, origin = 0;                    // origin: where the song's first sample lies
+    double rate = 48000;
+};
+
+// One second per note: 0.85 s sung, then a rest.
+std::vector<float> makeSong (double sr, const std::vector<double>& midi)
+{
+    std::vector<float> song;
+    for (size_t i = 0; i < midi.size(); ++i)
+    {
+        const auto v = makeVoice (sr, 1.0, 440.0 * std::exp2 ((midi[i] - 69.0) / 12.0), (unsigned) i + 1);
+        song.insert (song.end(), v.begin(), v.end());
+    }
+    return song;
+}
+
+struct Played
+{
+    std::vector<float> out;                                  // out[n]: what is heard of song[n], the latency is taken off
+    int allocations = 0;
+    double seconds = 0;
+};
+
+// Plays the song from .. to (seconds). `pump` = seconds of music between two looks at the timers, 0 = never.
+Played play (ovt::Processor& p, Transport& host, const std::vector<float>& song, double from, double to, double pump = 0, int blockSize = 256,
+             const std::function<void (double)>& before = {})
+{
+    p.setPlayHead (&host);
+    const auto sr = p.getSampleRate();
+    host.rate = sr;
+    host.playing = true;
+    const int first = juce::roundToInt (from * sr), last = juce::jmin ((int) song.size(), juce::roundToInt (to * sr)), latency = p.getLatencySamples();
+    Played r;
+    r.out.resize (song.size());
+    Buffer buffer (p.getTotalNumInputChannels(), blockSize);
+    juce::MidiBuffer midi;
+    double nextPump = pump;
+
+    const auto run = [&] (int at, int n)
+    {
+        Buffer block (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), n);
+        for (int c = 0; c < block.getNumChannels(); ++c)
+            for (int i = 0; i < n; ++i)
+                block.setSample (c, i, at + i < last ? song[(size_t) (at + i)] : 0.0f);
+        const auto t0 = std::chrono::steady_clock::now();
+        {
+            allocations = 0;
+            const Armed a;
+            p.processBlock (block, midi);
+        }
+        r.seconds += std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        r.allocations += allocations;
+        for (int i = 0; i < n; ++i)
+            if (const int k = at + i - latency; k >= first && k < last)
+                r.out[(size_t) k] = block.getSample (0, i);
+    };
+
+    for (int pos = first; pos < last + latency;)
+    {
+        const int n = juce::jmin (blockSize, last + latency - pos);
+        if (before) before (pos / sr);
+        host.position = pos;
+        run (pos, n);
+        pos += n;
+
+        if (pump > 0 && (pos - first) / sr >= nextPump)
+        {
+            nextPump += pump;
+            pumpTimers();
+        }
+    }
+    return r;
+}
+
+// The transport stands, the host goes on calling: silence at a fixed position.
+void stop (ovt::Processor& p, Transport& host, bool pump = true)
+{
+    host.playing = false;
+    Buffer block (p.getTotalNumInputChannels(), 256);
+    juce::MidiBuffer midi;
+    for (int i = 0; i < 40; ++i)
+    {
+        block.clear();
+        p.processBlock (block, midi);
+    }
+    if (pump)
+        for (int i = 0; i < 3; ++i) pumpTimers();            // the pass ends some ticks later
+}
+
+// Median pitch by autocorrelation, independent of the plug-in's own detector. NaN = nothing periodic.
+double measureMidi (const std::vector<float>& x, double sr, double from, double to)
+{
+    std::vector<double> found;
+    const int window = juce::roundToInt (0.03 * sr), minLag = juce::roundToInt (sr / 900), maxLag = juce::roundToInt (sr / 70);
+
+    for (double t = from; t < to; t += 0.02)
+    {
+        const int at = juce::roundToInt (t * sr);
+        if (at + window + maxLag >= (int) x.size()) break;
+        std::vector<double> c ((size_t) maxLag + 2);
+        for (int lag = minLag - 1; lag <= maxLag + 1; ++lag)
+        {
+            double xy = 0, xx = 1.0e-12, yy = 1.0e-12;
+            for (int i = 0; i < window; ++i)
+            {
+                const double a = x[(size_t) (at + i)], b = at + i + lag < (int) x.size() ? x[(size_t) (at + i + lag)] : 0.0;
+                xy += a * b; xx += a * a; yy += b * b;
+            }
+            c[(size_t) lag] = xy / std::sqrt (xx * yy);
+        }
+        const double top = *std::max_element (c.begin() + minLag, c.end());
+        if (top < 0.6) continue;
+        for (size_t lag = (size_t) minLag; lag <= (size_t) maxLag; ++lag)
+            if (c[lag] > 0.93 * top && c[lag] >= c[lag - 1] && c[lag] >= c[lag + 1])
+            {
+                const double d = c[lag - 1] - 2 * c[lag] + c[lag + 1];
+                found.push_back (69.0 + 12.0 * std::log2 (sr / ((double) lag + (d < 0 ? 0.5 * (c[lag - 1] - c[lag + 1]) / d : 0.0)) / 440.0));
+                break;
+            }
+    }
+    if (found.size() < 3) return std::numeric_limits<double>::quiet_NaN();
+    std::nth_element (found.begin(), found.begin() + (long) found.size() / 2, found.end());
+    return found[found.size() / 2];
+}
+
+const ovt::Note* noteAt (const ovt::Processor& p, double time)
+{
+    for (const auto& n : p.notes())
+        if (n.start <= time && time < n.end) return &n;
+    return nullptr;
+}
+
+bool sameNotes (const ovt::NoteList& a, const ovt::NoteList& b)
+{
+    return std::equal (a.begin(), a.end(), b.begin(), b.end(), [] (const ovt::Note& x, const ovt::Note& y)
+    {
+        const auto eq = [] (auto u, auto v) { return juce::exactlyEqual (u, v); };
+        return x.id == y.id && x.mode == y.mode && eq (x.start, y.start) && eq (x.end, y.end) && eq (x.sung, y.sung) && eq (x.target, y.target)
+            && eq (x.retuneMs, y.retuneMs) && eq (x.vibrato, y.vibrato);
+    });
+}
+
+bool sameTakes (const ovt::SungTake& a, const ovt::SungTake& b)   { return a.save() == b.save(); }
+
+int framesIn (const ovt::SungTake& take, double from, double to)
+{
+    int n = 0;
+    take.visit ({ from, to }, [&] (double, ovt::SungTake::Frame) { ++n; });
+    return n;
+}
+
+// Moves the note at `time` to `target`, as a click in the editor would.
+bool moveNote (ovt::Processor& p, double time, float target, const char* name = "Move note")
+{
+    const auto* n = noteAt (p, time);
+    return n != nullptr && p.editNotes (name, [id = n->id, target] (ovt::NoteList& list, std::uint32_t&)
+    {
+        for (auto& x : list)
+            if (x.id == id) { x.mode = ovt::NoteMode::fixed; x.target = target; return true; }
+        return false;
+    });
+}
+
+const std::vector<double> tune { 57, 59, 60, 62, 57, 64, 60, 57 };
+
+void testNotes()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+    {
+        ovt::Processor p;
+        Transport host;
+        prepare (p, 48000, 256);
+        p.setNoteRecording (true);
+        p.setNotesOn (true);
+        play (p, host, makeSong (48000, { 57, 59 }), 0, 2, 1);
+        p.beginNoteDrag();
+        p.previewNotes ({ {} });
+        p.endNoteDrag ("x");
+        p.clearNotes();
+        CHECK (! p.noteRecording() && ! p.notesOn() && ! p.hostGivesTime() && ! p.hostPlaying() && p.hostSeconds() < 0.0 && p.sungTake().empty() && p.notes().empty(), "no notes here");
+        CHECK (! p.editNotes ("x", [] (ovt::NoteList& l, std::uint32_t&) { l.push_back ({ 1, 0.0, 1.0 }); return true; }) && ! p.undoManager.canUndo(), "no edits here");
+        juce::MemoryBlock m;
+        p.getStateInformation (m);
+        CHECK (juce::AudioProcessor::getXmlFromBinary (m.getData(), (int) m.getSize())->getChildByName ("Notes") == nullptr, "nothing to store");
+        return;
+    }
+
+    const double sr = 48000;
+    const auto song = makeSong (sr, tune);
+    ovt::Processor p;
+    Transport host;
+    HostEar ear (p, P::retune);
+    prepare (p, sr, 256);
+    p.setParameter ("retune", 0);
+    p.undoManager.clearUndoHistory();
+    CHECK (juce::exactlyEqual (p.hostSeconds(), -1.0) && ! p.hostPlaying() && p.notesOn() && ! p.noteRecording(), "before");
+
+    // Not armed: nothing is kept.
+    play (p, host, song, 0, 1.5, 0.5);
+    stop (p, host);
+    CHECK (p.sungTake().empty() && p.notes().empty() && ! p.undoManager.canUndo(), "recorded without being asked");
+
+    // Record. One undo step, however long it takes.
+    p.setNoteRecording (true);
+    ear.state = 0;
+    double worstClock = 0;
+    const auto recorded = play (p, host, song, 0, 8, 1, 256, [&] (double t)
+    {
+        if (p.hostPlaying() && t > 1.0) worstClock = std::max (worstClock, std::abs (p.hostSeconds() - (t - 256 / sr - p.getLatencySamples() / sr)));
+    });
+    CHECK (p.hostPlaying() && p.hostGivesTime() && worstClock < 1.0e-6, "position of what is heard is %g s off", worstClock);
+    CHECK (recorded.allocations == 0, "%d allocations while recording", recorded.allocations);
+    CHECK (p.notes().size() >= 7 && ear.state == 0, "notes appear while recording: %d, host told %d times", (int) p.notes().size(), ear.state);
+    stop (p, host);
+    CHECK (! p.hostPlaying() && p.noteRecording() && ear.state == 1, "stop: host told %d times", ear.state);
+    CHECK (p.notes().size() == tune.size(), "%d notes, %d were sung", (int) p.notes().size(), (int) tune.size());
+    double worst = 0, edge = 0;
+    for (size_t i = 0; i < tune.size(); ++i)
+    {
+        const auto* n = noteAt (p, (double) i + 0.4);
+        CHECK (n != nullptr && n->mode == ovt::NoteMode::automatic, "note %d", (int) i);
+        if (n == nullptr) return;
+        worst = std::max (worst, std::abs (n->sung - tune[i]));
+        edge  = std::max ({ edge, std::abs (n->start - (double) i), std::abs (n->end - (double) i - 0.85) });
+    }
+    CHECK (worst < 0.4 && edge < 0.08, "notes are %.2f st and %.3f s off", worst, edge);
+    CHECK (framesIn (p.sungTake(), 0.1, 7.9) >= 1558, "%d of 1560 frames", framesIn (p.sungTake(), 0.1, 7.9));
+    CHECK (p.undoManager.getUndoDescription() == "Record notes" && p.undoManager.getUndoDescriptions().size() == 1, "%d undo steps", p.undoManager.getUndoDescriptions().size());
+    std::printf ("  recorded: pitch within %.2f st, edges within %.0f ms\n", worst, 1000 * edge);
+
+    const auto cut = p.notes();
+    CHECK (p.undoManager.undo() && p.notes().empty() && p.sungTake().empty() && p.undoManager.redo() && sameNotes (p.notes(), cut) && ! p.sungTake().empty(), "undo and redo of a recording");
+
+    // Move two notes and hear it. All others sound as before.
+    p.setNoteRecording (false);
+    stop (p, host);
+    p.reset();
+    const auto plain = play (p, host, song, 0, 8);
+    stop (p, host);
+    CHECK (moveNote (p, 2.4, 65.0f) && moveNote (p, 5.4, 60.5f), "move");
+    p.reset();
+    const auto edited = play (p, host, song, 0, 8);
+    CHECK (edited.allocations == 0, "%d allocations with notes", edited.allocations);
+    for (size_t i = 0; i < tune.size(); ++i)
+    {
+        const double wanted = i == 2 ? 65.0 : i == 5 ? 60.5 : tune[i];
+        const double heard = measureMidi (edited.out, sr, (double) i + 0.2, (double) i + 0.7);
+        CHECK (std::abs (heard - wanted) < 0.12, "note %d: heard %.2f, wanted %.2f", (int) i, heard, wanted);
+    }
+    CHECK (std::equal (plain.out.begin(), plain.out.begin() + (long) (1.9 * sr), edited.out.begin()), "the notes before the first edit must not change at all");
+    stop (p, host);
+
+    // Off, and stopped although the host goes on calling: as if there were no edits.
+    p.setNotesOn (false);
+    CHECK (std::abs (measureMidi (play (p, host, song, 2, 3).out, sr, 2.2, 2.7) - tune[2]) < 0.12, "switched off");
+    p.setNotesOn (true);
+    CHECK (std::abs (measureMidi (play (p, host, song, 2, 3).out, sr, 2.2, 2.7) - 65.0) < 0.12, "switched on");
+    stop (p, host);
+    {
+        Buffer block (2, 256);
+        juce::MidiBuffer midi;
+        std::vector<float> out (song.size());
+        host.playing = false;
+        host.position = (int) (2.4 * sr);
+        const int latency = p.getLatencySamples();
+        for (int pos = (int) (2 * sr); pos + 256 < (int) (3.2 * sr); pos += 256)
+        {
+            for (int c = 0; c < 2; ++c) block.copyFrom (c, 0, song.data() + pos, 256);
+            p.processBlock (block, midi);
+            std::copy_n (block.getReadPointer (0), 256, out.begin() + pos - latency);
+        }
+        CHECK (std::abs (measureMidi (out, sr, 2.2, 2.7) - tune[2]) < 0.12, "live input while the transport stands");
+    }
+
+    // A preview is heard at once, in the middle of a note.
+    {
+        std::vector<ovt::TracePoint> trace (1024);
+        p.beginNoteDrag();
+        double from = -1, heardAt = -1;
+        play (p, host, song, 3, 4, 0, 256, [&] (double t)
+        {
+            if (from < 0 && t > 3.4)
+            {
+                auto list = p.notes();
+                for (auto& n : list)
+                    if (n.start < t && t < n.end) { n.mode = ovt::NoteMode::fixed; n.target = 55.0f; }
+                p.previewNotes (list);
+                while (p.popTrace (trace.data(), 1024) > 0) {}
+                from = t;
+            }
+            else if (from >= 0 && heardAt < 0)
+                for (int i = 0, n = p.popTrace (trace.data(), 1024); i < n; ++i)
+                    if (std::abs (trace[(size_t) i].targetMidi - 55.0f) < 0.01f) { heardAt = t; break; }
+        });
+        CHECK (heardAt > 0 && heardAt - from < 0.06, "a preview is heard after %.0f ms", 1000 * (heardAt - from));
+        std::printf ("  a preview reaches the pitch after %.0f ms\n", 1000 * (heardAt - from));
+        const int steps = p.undoManager.getUndoDescriptions().size();
+        p.endNoteDrag ("Move note", false);
+        CHECK (p.undoManager.getUndoDescriptions().size() == steps && noteAt (p, 3.4)->mode == ovt::NoteMode::automatic, "a drag that is given up");
+        stop (p, host);
+    }
+
+    // What an automatic note is pulled to
+    p.setParameter ("key", 0);
+    p.setParameter ("scale", 0);
+    CHECK (juce::exactlyEqual (p.scaleNote (61.2f), 62.0f) && juce::exactlyEqual (p.scaleNote (60.9f), 60.0f) && juce::exactlyEqual (p.scaleNote (71.9f), 72.0f), "C major");
+    p.setParameter ("concerta", 466);
+    CHECK (juce::exactlyEqual (p.scaleNote (62.4f), 62.0f) && juce::exactlyEqual (p.scaleNote (61.2f), 60.0f), "a high Concert A: 466 Hz is the A, not the B flat");
+}
+
+void testNoteEdits()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    const double sr = 48000;
+    const auto song = makeSong (sr, tune);
+    ovt::Processor p;
+    Transport host;
+    prepare (p, sr, 512);
+    p.setNoteRecording (true);
+    play (p, host, song, 0, 8, 0, 512);
+    stop (p, host);
+    p.setNoteRecording (false);
+    p.undoManager.clearUndoHistory();
+    const auto start = p.notes();
+    HostEar ear (p, P::retune);
+
+    // One history for notes and parameters
+    p.setParameter ("retune", 5);
+    CHECK (moveNote (p, 1.4, 61), "edit");
+    p.setParameter ("retune", 50);
+    p.beginNoteDrag();
+    for (int i = 0; i < 20; ++i)
+    {
+        auto list = p.notes();
+        list[0].mode = ovt::NoteMode::fixed;
+        list[0].target = 50.0f + (float) i * 0.5f;
+        p.previewNotes (list);
+    }
+    CHECK (ear.state == 1, "a preview is no change of the session yet: %d", ear.state);
+    p.endNoteDrag ("Drag");
+    CHECK (ear.state == 2 && juce::exactlyEqual (p.notes()[0].target, 59.5f), "the end of a drag is");
+    CHECK (p.undoManager.getUndoDescriptions() == juce::StringArray ({ "Drag", "Retune Speed", "Move note", "Retune Speed" }), "%s", p.undoManager.getUndoDescriptions().joinIntoString (", ").toRawUTF8());
+    const auto end = p.notes();
+    CHECK (p.undoManager.undo() && p.notes()[0].mode == ovt::NoteMode::automatic && juce::exactlyEqual (p.parameter ("retune"), 50.0f), "undo 1");
+    CHECK (p.undoManager.undo() && juce::exactlyEqual (p.parameter ("retune"), 5.0f) && noteAt (p, 1.4)->mode == ovt::NoteMode::fixed, "undo 2");
+    CHECK (p.undoManager.undo() && sameNotes (p.notes(), start) && juce::exactlyEqual (p.parameter ("retune"), 5.0f), "undo 3");
+    CHECK (p.undoManager.undo() && juce::exactlyEqual (p.parameter ("retune"), 20.0f) && ! p.undoManager.canUndo(), "undo 4");
+    while (p.undoManager.redo()) {}
+    CHECK (sameNotes (p.notes(), end) && juce::exactlyEqual (p.parameter ("retune"), 50.0f), "redo");
+
+    // No change, no step
+    const int steps = p.undoManager.getUndoDescriptions().size();
+    CHECK (! p.editNotes ("x", [] (ovt::NoteList&, std::uint32_t&) { return true; }) && ! p.editNotes ("x", [] (ovt::NoteList& l, std::uint32_t&) { l.clear(); return false; })
+           && ! p.editNotes ("x", {}), "nothing done");
+    p.beginNoteDrag();
+    p.endNoteDrag ("x");
+    p.endNoteDrag ("x");
+    p.previewNotes ({});
+    CHECK (sameNotes (p.notes(), end) && p.undoManager.getUndoDescriptions().size() == steps, "empty drags, and calls without a drag");
+
+    // Nonsense from the caller is repaired.
+    CHECK (p.editNotes ("Mess", [] (ovt::NoteList& l, std::uint32_t&)
+    {
+        ovt::Note n;
+        n.start = 1.2; n.end = 3.0; n.target = std::numeric_limits<float>::quiet_NaN(); n.mode = ovt::NoteMode::fixed;
+        l.insert (l.begin(), n);
+        n.start = 5; n.end = 4;
+        l.push_back (n);
+        return true;
+    }), "mess");
+    for (size_t i = 0; i < p.notes().size(); ++i)
+        CHECK (p.notes()[i].id != 0 && p.notes()[i].end > p.notes()[i].start && std::isfinite (p.notes()[i].target) && (i == 0 || p.notes()[i].start >= p.notes()[i - 1].end), "note %d", (int) i);
+    p.undoManager.undo();
+    CHECK (sameNotes (p.notes(), end), "undo of the mess");
+
+    // Undo in the middle of a drag: of the last step. What was dragged so far is gone, and so is the rest of the drag.
+    p.beginNoteDrag();
+    auto list = p.notes();
+    list[3].mode = ovt::NoteMode::asSung;
+    p.previewNotes (list);
+    p.undoManager.undo();                                    // "Drag"
+    CHECK (p.notes()[0].mode == ovt::NoteMode::automatic && p.notes()[3].mode == ovt::NoteMode::automatic, "undo during a drag");
+    p.previewNotes (list);
+    p.endNoteDrag ("Late");
+    CHECK (p.notes()[3].mode == ovt::NoteMode::automatic && p.undoManager.getRedoDescription() == "Drag" && p.undoManager.redo() && sameNotes (p.notes(), end), "the end of that drag");
+    p.beginNoteDrag();
+    p.previewNotes (list);
+    CHECK (p.undoManager.undo(), "undo");
+    p.setParameter ("mix", 50);
+    p.undoManager.undo();
+    CHECK (p.undoManager.redo() && juce::exactlyEqual (p.parameter ("mix"), 50.0f), "parameters after that");
+    p.undoManager.undo();
+
+    // Clear, and all of it again
+    p.undoManager.clearUndoHistory();
+    CHECK (moveNote (p, 4.4, 60), "edit");
+    const auto last = p.notes();
+    const auto sung = p.sungTake();
+    p.clearNotes();
+    CHECK (p.notes().empty() && p.sungTake().empty(), "clear");
+    p.clearNotes();
+    CHECK (p.undoManager.getUndoDescriptions().size() == 2 && p.undoManager.undo() && sameNotes (p.notes(), last) && sameTakes (p.sungTake(), sung), "undo of clear");
+    CHECK (p.undoManager.redo() && p.notes().empty() && p.sungTake().empty() && p.undoManager.undo(), "redo of clear");
+
+    // Presets and A/B leave them alone.
+    p.loadFactoryPreset (presetIndex ("Hard Tune"));
+    p.selectSlot (1);
+    p.loadFactoryPreset (0);
+    const juce::String name = "plugin test notes 5d1f";
+    CHECK (p.saveUserPreset (name).wasOk() && ! ovt::Processor::userPresetDirectory().getChildFile (name + ".ovtpreset").loadFileAsString().contains ("Notes"), "preset file");
+    CHECK (p.loadUserPreset (name).wasOk() && p.deleteUserPreset (name).wasOk() && sameNotes (p.notes(), last) && sameTakes (p.sungTake(), sung), "presets and slots");
+}
+
+void testNoteRecording()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    const double sr = 48000;
+    const auto song = makeSong (sr, tune);
+    const auto names = [] (ovt::Processor& p) { return p.undoManager.getUndoDescriptions().joinIntoString (","); };
+
+    // The notes must not depend on how often the timer came.
+    ovt::Processor once, often;
+    Transport hostA, hostB;
+    prepare (once, sr, 256);
+    prepare (often, sr, 256);
+    once.setNoteRecording (true);
+    often.setNoteRecording (true);
+    play (once, hostA, song, 0, 8);
+    stop (once, hostA);
+    play (often, hostB, song, 0, 8, 0.23);
+    stop (often, hostB);
+    CHECK (sameTakes (once.sungTake(), often.sungTake()) && once.notes().size() == often.notes().size(), "%d and %d notes", (int) once.notes().size(), (int) often.notes().size());
+    double worst = 0;
+    for (size_t i = 0; i < std::min (once.notes().size(), often.notes().size()); ++i)
+        worst = std::max ({ worst, std::abs (once.notes()[i].start - often.notes()[i].start), std::abs (once.notes()[i].end - often.notes()[i].end) });
+    CHECK (worst < 0.011, "edges differ by %.3f s", worst);
+
+    // Loop: seconds 2 to 5 three times, with a timer in between. The edit made before stays; one step for the whole run.
+    auto& p = often;
+    Transport& host = hostB;
+    CHECK (moveNote (p, 3.4, 66) && moveNote (p, 6.4, 52), "edit");
+    p.undoManager.clearUndoHistory();
+    for (int round = 0; round < 3; ++round)
+        play (p, host, song, 2, 5, 1);
+    stop (p, host);
+    CHECK (p.notes().size() == tune.size() && names (p) == "Record notes", "%d notes, steps: %s", (int) p.notes().size(), names (p).toRawUTF8());
+    CHECK (noteAt (p, 3.4)->mode == ovt::NoteMode::fixed && juce::exactlyEqual (noteAt (p, 3.4)->target, 66.0f) && juce::exactlyEqual (noteAt (p, 6.4)->target, 52.0f)
+           && noteAt (p, 2.4)->mode == ovt::NoteMode::automatic, "edits survive");
+    p.setNoteRecording (false);
+    p.setParameter ("retune", 0);
+    for (int round = 0; round < 2; ++round)                  // and are heard in every round
+    {
+        const auto r = play (p, host, song, 2, 5);
+        CHECK (std::abs (measureMidi (r.out, sr, 3.2, 3.7) - 66.0) < 0.12 && std::abs (measureMidi (r.out, sr, 4.2, 4.7) - tune[4]) < 0.12, "round %d: %.2f", round, measureMidi (r.out, sr, 3.2, 3.7));
+    }
+    CHECK (std::abs (measureMidi (play (p, host, song, 3.3, 4).out, sr, 3.42, 3.7) - 66.0) < 0.12, "start in the middle of a note");
+    stop (p, host);
+
+    // A piece in the middle again: what is around it stays exactly as it was. Its own place gets the new voice.
+    auto other = song;
+    const auto higher = makeSong (sr, { 69 });
+    std::copy (higher.begin(), higher.end(), other.begin() + (long) (4 * sr));
+    const auto old = p.notes();
+    p.setNoteRecording (true);
+    play (p, host, other, 3.95, 4.93, 0.4);
+    stop (p, host);
+    CHECK (p.notes().size() == old.size() && noteAt (p, 4.4) != nullptr && std::abs (noteAt (p, 4.4)->sung - 69.0f) < 0.4f, "replaced");
+    for (size_t i = 0; i < std::min (old.size(), p.notes().size()); ++i)
+        if (i != 4)
+            CHECK (sameNotes ({ old[i] }, { p.notes()[i] }), "note %d was touched", (int) i);
+
+    // Two passes and a jump: the second start is a step of its own.
+    p.clearNotes();
+    p.undoManager.clearUndoHistory();
+    play (p, host, song, 0, 2, 1);
+    play (p, host, song, 5, 7, 1);                            // jump without a stop
+    stop (p, host);
+    CHECK (p.notes().size() == 4 && names (p) == "Record notes" && ! p.sungTake().recordedAt (3.5) && noteAt (p, 5.4) != nullptr, "jump: %d notes", (int) p.notes().size());
+    play (p, host, song, 2, 4, 1);
+    stop (p, host);
+    CHECK (p.notes().size() == 6 && names (p) == "Record notes,Record notes", "%d notes, %s", (int) p.notes().size(), names (p).toRawUTF8());
+
+    // A held note recorded in two halves is one note.
+    {
+        ovt::Processor h;
+        Transport t;
+        prepare (h, sr, 256);
+        h.setNoteRecording (true);
+        play (h, t, song, 0, 1.4);
+        stop (h, t);
+        CHECK (moveNote (h, 1.2, 63), "edit");
+        play (h, t, song, 1.4, 3);
+        stop (h, t);
+        CHECK (h.notes().size() == 3 && noteAt (h, 1.2) != nullptr && noteAt (h, 1.2) == noteAt (h, 1.6) && noteAt (h, 1.6)->mode == ovt::NoteMode::fixed, "%d notes", (int) h.notes().size());
+    }
+
+    // Edits, parameters and undo while it records
+    p.clearNotes();
+    p.undoManager.clearUndoHistory();
+    play (p, host, song, 0, 8, 0.5, 256, [&, k = 0] (double t) mutable
+    {
+        if (k == 0 && t > 2.7) { ++k; pumpTimers(); CHECK (moveNote (p, 1.4, 48), "edit"); }
+        if (k == 1 && t > 3.2) { ++k; p.setParameter ("retune", 33); }
+        if (k == 2 && t > 4.7) { ++k; p.beginNoteDrag(); auto l = p.notes(); l[0].target = 70; l[0].mode = ovt::NoteMode::fixed; p.previewNotes (l); }
+        if (k == 3 && t > 6.2) { ++k; p.endNoteDrag ("Drag"); }
+    });
+    stop (p, host);
+    CHECK (p.notes().size() == tune.size() && noteAt (p, 1.4)->mode == ovt::NoteMode::fixed && noteAt (p, 0.4)->mode == ovt::NoteMode::fixed, "%d notes", (int) p.notes().size());
+    CHECK (framesIn (p.sungTake(), 0.1, 7.9) >= 1558, "a drag or an edit loses nothing: %d of 1560 frames", framesIn (p.sungTake(), 0.1, 7.9));
+    CHECK (names (p).startsWith ("Record notes,Drag,") && names (p).endsWith ("Move note,Record notes"), "%s", names (p).toRawUTF8());
+    const auto complete = p.notes();
+    int undone = 0;
+    while (p.undoManager.undo()) ++undone;
+    CHECK (p.notes().empty() && p.sungTake().empty(), "all undone");
+    while (p.undoManager.redo()) {}
+    CHECK (sameNotes (p.notes(), complete) && undone == 6, "all done again, %d steps", undone);
+
+    // Undo of the recording that is still running, then more of it
+    p.clearNotes();
+    p.undoManager.clearUndoHistory();
+    play (p, host, song, 0, 6, 0.5, 256, [&, k = 0] (double t) mutable
+    {
+        if (k == 0 && t > 2.95) { ++k; pumpTimers(); CHECK (p.undoManager.undo() && p.sungTake().empty() && p.notes().empty(), "undo while recording"); }
+    });
+    stop (p, host);
+    CHECK (p.notes().size() == 3 && ! p.sungTake().recordedAt (1.0) && names (p) == "Record notes", "%d notes, %s", (int) p.notes().size(), names (p).toRawUTF8());
+
+    // Recorded at 48 kHz, played at 96 kHz with other blocks and another mode: times are seconds.
+    CHECK (moveNote (p, 5.4, 60), "edit");
+    p.setNoteRecording (false);
+    p.setParameter ("retune", 0);
+    p.setParameter ("quality", 0);
+    prepare (p, 96000, 700);
+    CHECK (std::abs (measureMidi (play (p, host, makeSong (96000, tune), 5, 6, 0, 700).out, 96000, 5.2, 5.7) - 60.0) < 0.12, "another sample rate");
+}
+
+void testNoteBounce()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    // Faster than real time, and the message thread does not get a chance: longer than the engine's buffer.
+    std::vector<double> melody;
+    for (int i = 0; i < 80; ++i) melody.push_back (tune[(size_t) i % tune.size()]);
+    const auto song = makeSong (44100, melody);
+    ovt::Processor p;
+    Transport host;
+    prepare (p, 44100, 1024);
+    p.setNonRealtime (true);
+    prepare (p, 44100, 1024);
+    p.setParameter ("retune", 0);
+    p.setNoteRecording (true);
+    const auto r = play (p, host, song, 0, 80, 0, 1024);
+    prepare (p, 44100, 1024);                                // some hosts prepare again at once
+    p.setNonRealtime (false);
+    stop (p, host);
+    CHECK (framesIn (p.sungTake(), 0.1, 79.9) >= 15958, "%d of 15960 frames", framesIn (p.sungTake(), 0.1, 79.9));
+    CHECK (p.notes().size() == melody.size(), "%d notes of %d", (int) p.notes().size(), (int) melody.size());
+    std::printf ("  80 s in %.1f s: %d frames, %d notes\n", r.seconds, framesIn (p.sungTake(), 0, 80), (int) p.notes().size());
+
+    // The bounce hears the edits from its first block on, also right after the session was loaded on the host's own thread.
+    p.setNoteRecording (false);
+    CHECK (moveNote (p, 0.4, 62), "edit");
+    juce::MemoryBlock session, again;
+    p.getStateInformation (session);
+    ovt::Processor q;
+    q.setNonRealtime (true);
+    prepare (q, 44100, 1024);
+    Played bounce;
+    std::thread worker ([&]
+    {
+        q.setStateInformation (session.getData(), (int) session.getSize());
+        q.getStateInformation (again);
+        bounce = play (q, host, song, 0, 1.5, 0, 1024);
+    });
+    worker.join();
+    CHECK (std::abs (measureMidi (bounce.out, 44100, 0.2, 0.7) - 62.0) < 0.12, "heard %.2f", measureMidi (bounce.out, 44100, 0.2, 0.7));
+    CHECK (again == session, "saved again before the message thread has seen it");
+    pumpTimers();
+    CHECK (sameNotes (q.notes(), p.notes()) && sameTakes (q.sungTake(), p.sungTake()), "handed over to the message thread");
+}
+
+void testNoteHosts()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    using Kind = Transport::Kind;
+    const double sr = 48000;
+    const auto song = makeSong (sr, { 57, 59, 60 });
+
+    for (auto [kind, usable] : { std::pair { Kind::samples, true }, std::pair { Kind::seconds, true }, std::pair { Kind::nothing, false },
+                                 std::pair { Kind::noTime, false }, std::pair { Kind::garbage, false } })
+    {
+        ovt::Processor p;
+        Transport host;
+        host.kind = kind;
+        prepare (p, sr, 256);
+        p.setNoteRecording (true);
+        play (p, host, song, 0, 3, 1);
+        CHECK (p.hostGivesTime() == usable && p.sungTake().empty() != usable && (p.hostSeconds() >= 0.0) == usable, "kind %d", (int) kind);
+        stop (p, host);
+        CHECK ((p.notes().size() == 3) == usable, "kind %d: %d notes", (int) kind, (int) p.notes().size());
+    }
+
+    ovt::Processor p;
+    Transport host;
+    prepare (p, sr, 256);
+    render (p, { song.begin(), song.begin() + 4800 }, fixed (256));
+    CHECK (! p.hostGivesTime() && ! p.hostPlaying(), "no play head at all");
+    p.setPlayHead (&host);
+    stop (p, host);
+    CHECK (p.hostGivesTime(), "a host that stands");
+    p.setNoteRecording (true);
+
+    // Plays, but the position stands still; runs without ever saying that it plays (a stand-alone player).
+    for (bool playing : { true, false })
+    {
+        host.playing = playing;
+        host.position = 5000;
+        render (p, song, fixed (256), {}, [&] (int pos) { if (! playing) host.position = pos; });
+        CHECK (! p.hostGivesTime(), "useless position, playing: %d", playing);
+        stop (p, host);
+    }
+    CHECK (p.sungTake().extent().end < 1.0, "recorded at a position that stands still");
+
+    // A count-in: the timeline begins before zero.
+    p.clearNotes();
+    p.setParameter ("retune", 0);
+    host.origin = (int) (-1.95 * sr);
+    double lowest = 1;
+    play (p, host, song, 0, 3, 1, 256, [&] (double) { lowest = std::min (lowest, p.hostSeconds()); });
+    stop (p, host);
+    CHECK (p.notes().size() == 3 && p.notes()[0].start < -1.8 && lowest >= 0.0, "count-in: %d notes, lowest position %g", (int) p.notes().size(), lowest);
+    CHECK (moveNote (p, -1.5, 60), "edit");
+    p.setNoteRecording (false);
+    CHECK (std::abs (measureMidi (play (p, host, song, 0, 1).out, sr, 0.2, 0.7) - 60.0) < 0.12, "a note in the count-in");
+    p.setNoteRecording (true);
+    stop (p, host);
+    host.origin = 0;
+
+    // Logic: no more calls after a stop.
+    p.clearNotes();
+    play (p, host, song, 0, 2, 1);
+    CHECK (p.hostPlaying(), "plays");
+    for (int i = 0; i < 8; ++i) pumpTimers();
+    CHECK (! p.hostPlaying() && p.notes().size() == 2 && p.undoManager.getUndoDescription() == "Record notes", "asleep");
+    play (p, host, song, 2, 2.2);
+    CHECK (p.hostPlaying(), "awake");
+    play (p, host, song, 0, 1);
+    p.setPlayHead (nullptr);
+}
+
+void testNoteSession()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    const double sr = 48000;
+    const auto song = makeSong (sr, tune);
+    juce::MemoryBlock blank, session, again;
+    ovt::Processor p;
+    p.getStateInformation (blank);
+    Transport host;
+    prepare (p, sr, 512);
+    p.setNoteRecording (true);
+    play (p, host, song, 0, 8, 0, 512);
+    stop (p, host);
+    CHECK (moveNote (p, 2.4, 65.25f), "edit");
+    CHECK (p.editNotes ("Settings", [] (ovt::NoteList& l, std::uint32_t&) { l[4].mode = ovt::NoteMode::asSung; l[5].retuneMs = 12.5f; l[5].vibrato = -0.5f; return true; }), "edit");
+    p.setNotesOn (false);
+    p.getStateInformation (session);
+
+    const auto load = [] (ovt::Processor& to, const juce::MemoryBlock& m) { to.setStateInformation (m.getData(), (int) m.getSize()); };
+    ovt::Processor q;
+    q.setNoteRecording (true);
+    load (q, session);
+    CHECK (sameNotes (q.notes(), p.notes()) && sameTakes (q.sungTake(), p.sungTake()) && ! q.notesOn() && ! q.noteRecording(), "round trip");
+    q.getStateInformation (again);
+    CHECK (again == session, "state is not stable");
+    CHECK (! q.undoManager.canUndo(), "loading is no step");
+    CHECK (moveNote (q, 0.4, 50) && std::none_of (p.notes().begin(), p.notes().end(), [&] (const ovt::Note& n) { return n.id == 0; }), "edit after loading");
+
+    // A session from before there were notes, or without any: empties them. The other way round, 1.1.0 reads what it knows.
+    const auto xmlOf = [] (const juce::MemoryBlock& m) { return juce::AudioProcessor::getXmlFromBinary (m.getData(), (int) m.getSize()); };
+    CHECK (xmlOf (blank)->getChildByName ("Notes") == nullptr, "a session without notes looks as it always did");
+    load (q, blank);
+    CHECK (q.notes().empty() && q.sungTake().empty() && q.notesOn(), "an old session");
+    q.undoManager.undo();
+    CHECK (q.notes().empty(), "undo across sessions");
+    auto xml = xmlOf (session);
+    CHECK (xml->getIntAttribute ("version") == 1 && xml->getChildByName ("Notes") != nullptr && xml->getNumChildElements() == xmlOf (blank)->getNumChildElements() + 1, "one more element, nothing else");
+
+    // Damaged: what cannot be read is left out.
+    std::mt19937 rng (4);
+    const auto take = xml->getChildByName ("Notes")->getStringAttribute ("take"), list = xml->getChildByName ("Notes")->getStringAttribute ("list");
+    const auto mangle = [&rng] (juce::String s)
+    {
+        const auto at = [&] { return std::uniform_int_distribution<int> (0, s.length() - 1) (rng); };
+        if (rng() % 2 == 0) return s.substring (0, at());
+        for (int i = 0; i < 1 + (int) (rng() % 4); ++i) { const int k = at(); s = s.substring (0, k) + juce::String::charToString ((juce::juce_wchar) "AZaz09+/=!"[rng() % 10]) + s.substring (k + 1); }
+        return s;
+    };
+    for (int k = 0; k < 400; ++k)
+    {
+        auto* e = xml->getChildByName ("Notes");
+        e->setAttribute ("take", k % 2 == 0 ? mangle (take) : take);
+        e->setAttribute ("list", k % 3 != 0 ? mangle (list) : list);
+        juce::AudioProcessor::copyXmlToBinary (*xml, again);
+        load (q, again);
+        double last = -1.0e9;
+        for (const auto& n : q.notes())
+        {
+            CHECK (n.start >= last && n.end > n.start && std::isfinite (n.sung) && n.target >= 0 && n.target <= 128 && std::abs (n.vibrato) <= 1 && n.retuneMs <= 400, "damaged list %d", k);
+            last = n.end;
+        }
+    }
+    load (q, session);
+    for (int k = 0; k < 300; ++k)
+    {
+        auto bad = session;
+        bad.setSize ((size_t) std::uniform_int_distribution<int> (0, (int) session.getSize()) (rng));
+        load (q, bad);
+    }
+    {
+        // A few bytes that unpack to 200 MB
+        juce::MemoryOutputStream packed;
+        {
+            juce::GZIPCompressorOutputStream zip (packed, 9);
+            const std::vector<char> zeros (1 << 20);
+            for (int i = 0; i < 200; ++i) zip.write (zeros.data(), zeros.size());
+        }
+        xml->getChildByName ("Notes")->setAttribute ("take", juce::Base64::toBase64 (packed.getData(), packed.getDataSize()));
+        juce::AudioProcessor::copyXmlToBinary (*xml, again);
+        const auto t0 = std::chrono::steady_clock::now();
+        load (q, again);
+        const double ms = std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
+        CHECK (q.sungTake().empty(), "bomb");
+        std::printf ("  a take that unpacks to 200 MB is given up after %.0f ms\n", ms);
+    }
+
+    // Ten minutes with 1500 notes: hosts ask for the state often.
+    ovt::SungTake longTake;
+    std::vector<ovt::SungPoint> points;
+    std::normal_distribution<float> gauss;
+    ovt::NoteList many;
+    for (int i = 0; i < 120000; ++i)
+    {
+        const double t = i * 0.005;
+        const bool voiced = std::fmod (t, 0.4) < 0.3;
+        points.push_back ({ t, voiced ? 57.0f + (float) ((i / 80) % 7) + 0.4f * std::sin ((float) t * 33.0f) + 0.05f * gauss (rng) : -1.0f, voiced ? 0.2f + 0.05f * gauss (rng) : 0.001f });
+        if (i % 80 == 0) many.push_back ({ (std::uint32_t) i / 80 + 1, t, t + 0.3, 57.0f + (float) ((i / 80) % 7), ovt::NoteMode::fixed, 60.0f, -1.0f, 0.0f });
+    }
+    longTake.add (points.data(), (int) points.size());
+    const auto raw = longTake.save();
+    juce::MemoryOutputStream packed;
+    {
+        juce::GZIPCompressorOutputStream zip (packed, 6);
+        zip.write (raw.data(), raw.size());
+    }
+    xml->getChildByName ("Notes")->setAttribute ("take", juce::Base64::toBase64 (packed.getData(), packed.getDataSize()));
+    juce::AudioProcessor::copyXmlToBinary (*xml, again);
+    const auto clock = [] (const std::function<void()>& f)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        f();
+        return std::chrono::duration<double, std::milli> (std::chrono::steady_clock::now() - t0).count();
+    };
+    const double loading = clock ([&] { load (q, again); });
+    CHECK (sameTakes (q.sungTake(), longTake), "long take");
+    q.editNotes ("Many", [&] (ovt::NoteList& l, std::uint32_t&) { l = many; return true; });
+    const double first = clock ([&] { q.getStateInformation (again); });
+    double next = 1.0e9, edit = 1.0e9;
+    for (int i = 0; i < 5; ++i)
+    {
+        next = std::min (next, clock ([&] { q.getStateInformation (again); }));
+        edit = std::min (edit, clock ([&] { moveNote (q, 300.1, 50.0f + (float) i); }));
+    }
+    std::printf ("  10 min, %d notes: state %.0f kB, save %.1f ms the first time, then %.1f ms, load %.1f ms, one edit %.2f ms\n",
+                 (int) q.notes().size(), (double) again.getSize() / 1000.0, first, next, loading, edit);
+   #if ! defined (__SANITIZE_ADDRESS__) && ! defined (__SANITIZE_THREAD__)
+    CHECK (next < 60.0, "saving takes %.1f ms", next);
+   #endif
+}
+
+// Objects handed to the audio thread: how many live, and who frees them.
+struct Counted
+{
+    explicit Counted (int v) : value (v) { ++alive; }
+    ~Counted()                           { value = -1; --alive; if (armed) ++freedByAudio; }
+    int value;
+    static inline std::atomic<int> alive { 0 }, freedByAudio { 0 };
+};
+
+void testNoteThreads()
+{
+    {
+        // No audio, then a thread that stops for good in the middle of it
+        ovt::MapExchange<Counted> x;
+        const auto audio = [&x] { const Armed a; x.update ([] (const Counted*) {}); return x.current() != nullptr ? x.current()->value : 0; };
+        for (int i = 1; i < 100; ++i) x.publish (std::make_unique<const Counted> (i));
+        CHECK (Counted::alive == 1 && audio() == 99, "%d alive", Counted::alive.load());
+        for (int i = 100; i < 200; ++i)
+        {
+            x.publish (std::make_unique<const Counted> (i));
+            if (i % 3 != 0) CHECK (audio() == i, "the newest one at once");
+        }
+        for (int i = 200; i < 300; ++i) x.publish (std::make_unique<const Counted> (i));
+        CHECK (Counted::alive <= 3, "%d alive", Counted::alive.load());
+
+        std::atomic<bool> done { false };
+        std::atomic<int> seen { 0 };
+        std::thread thread ([&]
+        {
+            int last = 0;
+            while (! done)
+            {
+                const int v = audio();
+                if (v < last) ++failures;                    // freed (-1), or older than before
+                last = v;
+                ++seen;
+            }
+        });
+        for (int i = 300; i < 200000; ++i) x.publish (std::make_unique<const Counted> (i));
+        done = true;
+        thread.join();
+        CHECK (audio() == 199999 && Counted::alive <= 4 && Counted::freedByAudio == 0, "%d alive, %d freed by the audio thread", Counted::alive.load(), Counted::freedByAudio.load());
+    }
+    CHECK (Counted::alive == 0, "%d left", Counted::alive.load());
+
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    // Everything at once: audio with loops, stops and new settings, the editor, a host that saves and loads elsewhere.
+    const double sr = 48000;
+    const auto song = makeSong (sr, tune);
+    ovt::Processor p;
+    prepare (p, sr, 256);
+    juce::MemoryBlock session;
+    {
+        Transport host;
+        p.setNoteRecording (true);
+        play (p, host, song, 0, 8, 0, 256);
+        stop (p, host);
+        p.getStateInformation (session);
+    }
+    Transport host;
+    std::atomic<bool> done { false };
+    std::atomic<int> allocated { 0 }, states { 0 }, blocks { 0 };
+    std::thread audio ([&]
+    {
+        std::mt19937 rng (1);
+        while (! done)
+        {
+            const double from = (double) (rng() % 7);
+            const auto r = play (p, host, song, from, from + 0.1, 0, 1 + (int) (rng() % 512));
+            allocated += r.allocations;
+            CHECK (std::isfinite (peakOf (r.out)) && peakOf (r.out) < 4.0f, "output");
+            if (rng() % 3 == 0) stop (p, host, false);
+            ++blocks;
+        }
+    });
+    std::thread saver ([&]
+    {
+        while (! done)
+        {
+            juce::MemoryBlock m;
+            p.getStateInformation (m);
+            if (++states % 7 == 0) p.setStateInformation (session.getData(), (int) session.getSize());
+            p.hostSeconds();
+            std::this_thread::sleep_for (std::chrono::milliseconds (3));
+        }
+    });
+
+    std::mt19937 rng (2);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds (4);
+    int edits = 0;
+    while (std::chrono::steady_clock::now() < end)
+    {
+        juce::Timer::callPendingTimersSynchronously();
+        const double t = (double) (rng() % 80) / 10.0;
+        switch (rng() % 12)
+        {
+            case 0: case 1: case 2: edits += moveNote (p, t, 50.0f + (float) (rng() % 20)) ? 1 : 0; break;
+            case 3: p.beginNoteDrag(); break;
+            case 4: case 5: { auto l = p.notes(); for (auto& n : l) n.target += 0.01f; p.previewNotes (l); break; }
+            case 6: p.endNoteDrag ("Drag", rng() % 2 == 0); break;
+            case 7: p.undoManager.undo(); break;
+            case 8: p.undoManager.redo(); break;
+            case 9: p.setNoteRecording (rng() % 3 != 0); break;
+            case 10: p.setNotesOn (rng() % 2 == 0); p.setParameter ("retune", (float) (rng() % 100)); break;
+            default: if (rng() % 10 == 0) p.clearNotes(); break;
+        }
+        std::this_thread::sleep_for (std::chrono::microseconds (rng() % 1500));
+    }
+    done = true;
+    audio.join();
+    saver.join();
+    CHECK (allocated == 0, "%d allocations", allocated.load());
+    std::printf ("  %d pieces played, %d states saved, %d edits\n", blocks.load(), states.load(), edits);
+    p.setPlayHead (nullptr);
+}
+
 #if JUCE_LINUX || JUCE_BSD
 //==================================================================================================
 // JUCE's VST3 wrapper runs timers on a thread of its own there while no editor is open, and the host closes the plug-in on another one.
@@ -1367,6 +2298,18 @@ void testClosing()
     std::atomic<bool> done { false };
     std::minstd_rand random (1);
     int closed = 0;
+
+    // With notes: loaded on the host's thread, taken over by a timer. Nothing in the MIDI variant.
+    juce::MemoryBlock session;
+    {
+        ovt::Processor p;
+        p.editNotes ("Notes", [] (ovt::NoteList& l, std::uint32_t&)
+        {
+            for (int i = 0; i < 200; ++i) l.push_back ({ (std::uint32_t) i + 1, i * 0.5, i * 0.5 + 0.4, 60.0f, ovt::NoteMode::fixed, 62.0f });
+            return true;
+        });
+        p.getStateInformation (session);
+    }
 
     std::thread host ([&]
     {
@@ -1378,6 +2321,7 @@ void testClosing()
             {
                 open.push_back (std::make_unique<ovt::Processor>());
                 open.back()->uiChanges.sendChangeMessage();
+                if (i % 3 == 0) open.back()->setStateInformation (session.getData(), (int) session.getSize());
                 std::this_thread::sleep_for (std::chrono::microseconds (3700));
             }
             while (! open.empty())
@@ -1422,6 +2366,8 @@ int main (int argc, char** argv)
         { "bypass", testBypass },         { "state", testState },             { "programs", testPrograms },    { "vst3programs", testVst3Programs },
         { "reset", testReset },           { "tail", testTail },               { "userpresets", testUserPresets },
         { "editing", testEditing },       { "keylink", testKeyLink },       { "auto", testAuto },       { "fuzz", testFuzz },               { "midi", testMidiTiming },      { "editorside", testEditorSide },
+        { "notes", testNotes },           { "noteedits", testNoteEdits },     { "noterecording", testNoteRecording }, { "notebounce", testNoteBounce },
+        { "notehosts", testNoteHosts },   { "notesession", testNoteSession }, { "notethreads", testNoteThreads },
        #if JUCE_LINUX || JUCE_BSD
         { "closing", testClosing },
        #endif
