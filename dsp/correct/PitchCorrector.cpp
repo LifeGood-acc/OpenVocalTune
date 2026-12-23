@@ -17,6 +17,9 @@
 //     nothing changes when the glide is over.
 //   * The correction, hence the ratio, never jumps at retuneMs > 0. When the singer leaps to a new note and is equally far off there,
 //     the output leaps with the singer. When only the target changes, the output glides from where it is.
+//
+// Notes edited by hand sit on top of that (NoteTuner). The live correction keeps running underneath, untouched, so that the sound right
+// after an edited note is what it would have been without the edit. Whenever somebody else takes over, the difference fades out quickly.
 #include "PitchCorrector.h"
 
 #include <bit>
@@ -67,6 +70,19 @@ constexpr double kHysteresis       = 0.10;    // semitones beyond the midpoint b
 constexpr double kHumanizeTau      = 0.250;   // added to the retune time on sustained notes at humanize = 1
 constexpr double kHumanizeStart    = 0.100;   // note age at which it starts ..
 constexpr double kHumanizeFull     = 0.700;   // .. and is fully there
+
+// Notes edited by hand
+constexpr double kBorderShare      = 0.25;    // the shift moves to the one of the next note within this share of the retune time ..
+constexpr double kBorderFastest    = 0.002;   // .. but neither faster ..
+constexpr double kBorderSlowest    = 0.010;   // .. nor slower than this
+constexpr double kPitchLate        = 0.030;   // a note begins before its pitch is known: detector lag at a short latency, or a leap to confirm
+constexpr double kStillThere       = 0.35;    // semitones: the pitch has not left the note before yet
+constexpr double kAtNote           = 1.0;     // .. it has reached the new one
+constexpr double kFoldBeyond       = 5.0;     // this far from what was sung in the note, a harmonic error of the detector is suspected ..
+constexpr double kFoldWidth        = 2.5;     // .. and certain when the pitch divided by 2, 4 or 3 fits this well
+constexpr double kFoldWidthThird   = 1.0;
+constexpr double kFoldOnset        = 0.050;   // .. for so long at most when the note begins like that: it may be a scoop from an octave below ..
+constexpr double kFoldInside       = 0.250;   // .. and so long when it was on its pitch before: a creak
 
 constexpr float  kFrame            = 0.010f;  // KeyFinder: seconds per pitch frame
 constexpr float  kNoteWidth        = 0.65f;   // .. a note ends when the pitch stays this far from its mean
@@ -248,7 +264,10 @@ uint16_t scaleMask (Scale s, int key) noexcept
 }
 
 //======================================================================================================================
-struct PitchCorrector::Impl
+namespace
+{
+// The live correction. Copyable: an edited note starts with the state the live correction has at that moment.
+struct Tuner
 {
     enum class Phase { idle, voiced, gap };
 
@@ -565,6 +584,21 @@ struct PitchCorrector::Impl
         naturalResidual = flushTiny (naturalResidual * (1.0 - onePole (dt, kResidualTau)));
     }
 
+    double glideShare() const noexcept   { return kGlideShare + (1.0 - kGlideShare) * smoothstep (kNormalGlide, kLongGlide, p.transitionMs); }
+    double heldLonger() const noexcept   { return p.humanize * kHumanizeTau * smoothstep (kHumanizeStart, kHumanizeFull, attackAge); }
+
+    void approach (double error, double tau, double dt) noexcept
+    {
+        if (tau < 1.0e-6)
+            correction = error;
+        else
+        {
+            // Exact one-pole step for an input that moves linearly during the hop: independent of the hop size.
+            const double keep = std::exp (-dt / tau), g = (1.0 - keep) * tau / dt;
+            correction = keep * correction + (g - keep) * lastError + (1.0 - g) * error;
+        }
+    }
+
     void updateCorrection (double dt) noexcept
     {
         if (jumping)
@@ -573,7 +607,7 @@ struct PitchCorrector::Impl
         double tau = p.retuneMs * 0.001, error = 0.0;
         if (hasTarget)
         {
-            tau += p.humanize * kHumanizeTau * smoothstep (kHumanizeStart, kHumanizeFull, attackAge);
+            tau += heldLonger();
             if (p.midiMode != MidiMode::targetNotes)
                 tau = std::max (tau, 0.010 * flex);                    // the corridor edges stay soft even with an instant retune
             error = amount * flexWeight() * (target - (x + naturalTerm));
@@ -584,7 +618,7 @@ struct PitchCorrector::Impl
                 glideTarget = target;
                 glideTime = sounding > kOnset ? std::max (0.0f, p.transitionMs - p.retuneMs) * 0.001 : 0.0;
                 // In a fast line the note would be over before it is reached. A long transition is meant to take more of it.
-                glideTime = std::min (glideTime, noteLength * (kGlideShare + (1.0 - kGlideShare) * smoothstep (kNormalGlide, kLongGlide, p.transitionMs)));
+                glideTime = std::min (glideTime, noteLength * glideShare());
                 glideFrom = correction - error;
                 glideAge  = 0.0;
             }
@@ -605,14 +639,7 @@ struct PitchCorrector::Impl
         if (passing && gliding)
             tau *= kPassingSlower;
 
-        if (tau < 1.0e-6)
-            correction = error;
-        else
-        {
-            // Exact one-pole step for an input that moves linearly during the hop: independent of the hop size.
-            const double keep = std::exp (-dt / tau), g = (1.0 - keep) * tau / dt;
-            correction = keep * correction + (g - keep) * lastError + (1.0 - g) * error;
-        }
+        approach (error, tau, dt);
         if (passing && ! gliding)
             correction += std::min (1.0, p.retuneMs / kFreezeRetune) * (before - correction);
         correction = flushTiny (correction);
@@ -662,6 +689,7 @@ struct PitchCorrector::Impl
     // The shifter handles ratios of 1/4 .. 4. At transpose +24 / -24 that is used up, so corrections further up / down are lost there and the
     // other direction works. Up to 23 every correction of a scale note fits.
     double totalShift() const noexcept   { return std::clamp (naturalTerm + correction + vibratoTerm + offset, -24.0, 24.0); }
+    double ownShift() const noexcept     { return naturalTerm + correction + vibratoTerm; }
 
     static float toRatio (double semitones) noexcept   { return std::clamp (static_cast<float> (std::exp2 (semitones / 12.0)), 0.25f, 4.0f); }
 
@@ -697,18 +725,26 @@ struct PitchCorrector::Impl
         return out;
     }
 
+    double seconds (int hopSamples) const noexcept   { return std::clamp (hopSamples / sampleRate, 1.0 / sampleRate, 0.25); }
+
+    static bool usable (const PitchEstimate& e) noexcept
+    {
+        return e.voiced && finite (e.hz) && e.hz >= 10.0f && e.hz <= 12000.0f && finite (e.confidence);
+    }
+    double midiOf (const PitchEstimate& e) const noexcept   { return 69.0 + 12.0 * std::log2 (static_cast<double> (e.hz) / p.concertA); }
+    static double weightOf (const PitchEstimate& e) noexcept   { return std::max (0.05, smoothstep (0.0, 0.6, e.confidence)); }
+
     CorrectorOutput process (const PitchEstimate& estimate, int hopSamples) noexcept
     {
-        const double dt = std::clamp (hopSamples / sampleRate, 1.0 / sampleRate, 0.25);
+        const double dt = seconds (hopSamples);
         smoothParams (dt);
         const double doubtful = doubtfulTime + dt;
         doubtfulTime = 0.0;
 
-        if (! estimate.voiced || ! finite (estimate.hz) || estimate.hz < 10.0f || estimate.hz > 12000.0f || ! finite (estimate.confidence))
+        if (! usable (estimate))
             return processUnvoiced (dt);
 
-        const double pitch  = 69.0 + 12.0 * std::log2 (static_cast<double> (estimate.hz) / p.concertA);
-        const double weight = std::max (0.05, smoothstep (0.0, 0.6, estimate.confidence));
+        const double pitch = midiOf (estimate), weight = weightOf (estimate);
 
         if (phase == Phase::idle && estimate.confidence < static_cast<float> (kDoubtful) && doubtful < kDoubtfulTime)
         {
@@ -760,12 +796,289 @@ struct PitchCorrector::Impl
     }
 };
 
+//======================================================================================================================
+// Correction inside a note that was edited by hand.
+//
+// A moved note is shifted as a whole by  target - sung  from its first moment on; on top of that the retune time pulls the voice towards
+// the target like it does live. So the note arrives where the user put it at any retune time, and a slow one keeps the singer's
+// expression. As the shift does not wait for the detector, it is right even while the pitch of the new note is not known yet.
+struct NoteTuner
+{
+    Tuner  t;                          // borrowed parts: conditioning of the pitch, vibrato, low-pass (only what is left after `base`)
+    Note   note;
+    double base = 0.0, sung = 0.0;     // semitones, relative to the concert pitch
+    bool   late = false;               // the pitch may still be the one of the note before ..
+    double lateTime = 0.0, before = 0.0;       // .. since then, and which one that is
+    bool   settled = false;            // the pitch has been where the note was sung
+    double foldTime = 0.0;             // how long it has been an octave or so away from there
+
+    static Note cleaned (Note n) noexcept
+    {
+        n.target   = sane (n.target, -24.0f, 151.0f, 60.0f);
+        n.sung     = sane (n.sung, -24.0f, 151.0f, n.target);
+        n.retuneMs = finite (n.retuneMs) && n.retuneMs >= 0.0f ? std::min (n.retuneMs, 5000.0f) : -1.0f;
+        n.vibrato  = sane (n.vibrato, -1.0f, 1.0f, 0.0f);
+        if (n.mode != NoteMode::fixed && n.mode != NoteMode::asSung) n.mode = NoteMode::automatic;
+        return n;
+    }
+    bool isSameNote (const Note& n) const noexcept    { return n.id == note.id && (n.id != 0 || n.start == note.start); }
+    bool soundsAlike (const Note& n) const noexcept   { return n.mode == note.mode && (n.mode != NoteMode::fixed || (n.target == note.target && n.sung == note.sung)); }
+    bool isFixed() const noexcept                     { return note.mode == NoteMode::fixed; }
+
+    void setParams (CorrectorParams p) noexcept
+    {
+        if (note.retuneMs >= 0.0f && note.mode != NoteMode::asSung) p.retuneMs = note.retuneMs;
+        p.naturalVibrato = (note.mode == NoteMode::asSung ? 0.0f : sane (p.naturalVibrato, -1.0f, 1.0f, 0.0f)) + note.vibrato;
+        if (isFixed()) p.midiMode = MidiMode::targetNotes;      // a target with an exact octave
+        t.setParams (p);
+        sung = note.sung + 12.0 * std::log2 (440.0 / t.p.concertA);
+        base = isFixed() ? note.target - sung : 0.0;
+    }
+
+    // `live` as it was before the first pitch of the note.
+    void begin (const Tuner& live, const CorrectorParams& p, const Note& n) noexcept
+    {
+        t = live;
+        note = n;
+        setParams (p);
+        if (note.mode == NoteMode::automatic) return;
+        t.hasTarget = isFixed();
+        t.correction = t.lastError = 0.0;
+        t.startNote();
+        late     = t.phase != Tuner::Phase::idle;
+        lateTime = 0.0;
+        before   = t.x;
+        settled  = false;
+        foldTime = 0.0;
+    }
+
+    void change (const CorrectorParams& p, const Note& n) noexcept
+    {
+        note = n;
+        setParams (p);
+    }
+
+    // An error of the detector by an octave or a twelfth: for a while the recording knows better which octave it is.
+    double fold (double pitch, double dt) noexcept
+    {
+        const double away = pitch - sung, size = std::abs (away);
+        if (size < kFoldBeyond)
+        {
+            foldTime = 0.0;
+            settled  = settled || size < kAtNote;
+            return pitch;
+        }
+        foldTime += dt;
+        if (foldTime > (settled ? kFoldInside : kFoldOnset)) return pitch;
+        for (double h : { 12.0, 24.0 })
+            if (std::abs (size - h) < kFoldWidth) return pitch - std::copysign (h, away);
+        constexpr double third = 19.01955;
+        return std::abs (size - third) < kFoldWidthThird ? pitch - std::copysign (third, away) : pitch;
+    }
+
+    double shift() const noexcept   { return base + t.ownShift(); }
+
+    void process (const Tuner& live, const PitchEstimate& e, int hopSamples) noexcept
+    {
+        if (note.mode == NoteMode::automatic) { t.process (e, hopSamples); return; }
+        const double dt = t.seconds (hopSamples);
+        t.smoothParams (dt);
+
+        if (note.mode == NoteMode::asSung)                      // only the vibrato can be changed
+        {
+            t.correction = t.vibratoTerm = 0.0;
+            t.tracker = live.tracker;
+            t.x = live.x;
+            t.hasTarget = live.phase == Tuner::Phase::voiced;
+            t.updateNaturalVibrato (dt);
+            return;
+        }
+
+        lateTime += dt;
+        t.noteAge += dt;
+        t.attackAge += dt;
+        if (Tuner::usable (e)) voiced (e, dt);
+        else                   silent (dt);
+    }
+
+private:
+    void silent (double dt) noexcept
+    {
+        t.gapTime += dt;
+        t.tracker.coast (dt);
+        t.absorbNatural = true;
+        if (t.phase == Tuner::Phase::idle || t.gapTime < kGapHold) return;
+        const double keep = 1.0 - onePole (dt, kReleaseTau);
+        t.correction  = flushTiny (t.correction * keep);
+        t.naturalTerm = flushTiny (t.naturalTerm * keep);
+        t.vibratoTerm = flushTiny (t.vibratoTerm * keep);
+        t.lastError   = 0.0;
+        late = false;
+    }
+
+    void voiced (const PitchEstimate& e, double dt) noexcept
+    {
+        const double pitch = fold (t.midiOf (e), dt);
+        bool restart = false;
+        if (late && std::abs (pitch - sung) > kAtNote && std::abs (pitch - before) < kStillThere && lateTime < kPitchLate)
+        {
+            t.x = sung;                                         // the best guess until the detector gets there
+        }
+        else if (late || t.phase == Tuner::Phase::idle || t.gapTime >= kGapHold)
+        {
+            restart = late ? std::abs (pitch - before) > kJump : true;
+            late = false;
+            t.x = pitch;
+            t.candidateHops = 0;
+            t.candidateTotal = 0.0;
+        }
+        else
+            t.acceptPitch (pitch, Tuner::weightOf (e), dt);     // resets the tracker when the pitch jumps
+
+        if (t.gapTime > kLongGap) t.attackAge = 0.0;
+        t.phase = Tuner::Phase::voiced;
+        t.gapTime = 0.0;
+        if (restart)
+        {
+            t.tracker.reset (t.x);
+            t.absorbNatural = true;
+        }
+        if (late) t.tracker.coast (dt);
+        else      t.tracker.update (t.x, dt);
+
+        t.updateNaturalVibrato (dt);
+        const double error = sung - (t.x + t.naturalTerm);
+        t.approach (error, t.p.retuneMs * 0.001 + t.heldLonger(), dt);
+        t.correction = flushTiny (t.correction);
+        t.lastError = error;
+        t.updateSyntheticVibrato (dt);
+    }
+};
+} // namespace
+
+//======================================================================================================================
+struct PitchCorrector::Impl
+{
+    Tuner live;
+    NoteTuner edited;
+    CorrectorParams params;            // as given
+    bool   inNote = false;
+    // What is left of the shift that was heard before the last border.
+    double fadeFrom = 0.0, fadeAge = 0.0, fadeTime = 0.0;
+    double lastShift = 0.0;
+
+    void reset() noexcept
+    {
+        live.reset();
+        inNote = false;
+        fadeFrom = fadeAge = fadeTime = lastShift = 0.0;
+    }
+
+    void setParams (const CorrectorParams& p) noexcept
+    {
+        params = p;
+        live.setParams (p);
+        if (inNote) edited.setParams (p);
+    }
+
+    bool fading() const noexcept   { return fadeAge < fadeTime; }
+
+    // How long the change at a border takes. `to` is what follows, `length` how long it lasts.
+    static double borderTime (const Tuner& to, bool glides, double length) noexcept
+    {
+        const double quick = std::clamp (kBorderShare * 0.001 * to.p.retuneMs, kBorderFastest, kBorderSlowest);
+        if (! glides || to.p.transitionMs <= to.p.retuneMs) return quick;
+        return std::max (quick, std::min (0.001 * static_cast<double> (to.p.transitionMs - to.p.retuneMs), length * to.glideShare()));
+    }
+
+    CorrectorOutput process (const PitchEstimate& e, int hopSamples, const Note* wanted) noexcept
+    {
+        if (wanted == nullptr && ! inNote && ! fading())
+            return live.process (e, hopSamples);
+
+        double before = inNote || fading() ? lastShift : live.ownShift();
+        const double rest = fading() ? fadeFrom * (1.0 - smoothstep (0.0, fadeTime, fadeAge)) : 0.0;
+        const bool wasInNote = inNote;
+        const bool sounding = live.phase != Tuner::Phase::idle, legato = sounding && live.sounding > kOnset;
+        bool border = false;
+        double time = 0.0;
+        if (wanted == nullptr)
+        {
+            border = inNote;
+            if (border) time = borderTime (live, legato && edited.isFixed(), live.noteLength);
+            inNote = false;
+        }
+        else
+        {
+            const Note n = NoteTuner::cleaned (*wanted);
+            if (! inNote || ! edited.isSameNote (n) || edited.note.mode != n.mode)
+            {
+                const bool wasFixed = inNote && edited.isFixed();
+                border = true;
+                edited.begin (live, params, n);
+                const double length = std::clamp (n.end - n.start, 0.0, 10.0);
+                // Nothing to fade from after a rest: the first sound of the note is already where it belongs.
+                if (inNote || sounding) time = borderTime (edited.t, legato && (wasFixed || edited.isFixed()) && n.mode != NoteMode::asSung, length);
+                inNote = true;
+            }
+            else if (! edited.soundsAlike (n))
+            {
+                border = true;
+                edited.change (params, n);
+                time = borderTime (edited.t, false, 0.0);
+            }
+            else if (n.retuneMs != edited.note.retuneMs || n.vibrato != edited.note.vibrato)
+                edited.change (params, n);
+        }
+
+        const double dt = live.seconds (hopSamples);
+        CorrectorOutput out = live.process (e, hopSamples);
+        double shift = live.ownShift();
+        // Between the live correction and an automatic note both sides are moving: fade from where the old one is now, not from where it was.
+        if (border && ! wasInNote && edited.note.mode == NoteMode::automatic) before = shift + rest;
+        if (border && ! inNote && edited.note.mode == NoteMode::automatic)
+        {
+            edited.process (live, e, hopSamples);
+            before = edited.shift() + rest;
+        }
+        if (inNote)
+        {
+            edited.process (live, e, hopSamples);
+            shift = edited.shift();
+        }
+        if (border)
+        {
+            fadeFrom = before - shift;
+            fadeAge  = 0.0;
+            fadeTime = time;
+        }
+        if (fading())
+        {
+            fadeAge += dt;
+            shift += fadeFrom * (1.0 - smoothstep (0.0, fadeTime, fadeAge));
+        }
+        lastShift = shift;
+
+        const double total = std::clamp (shift + live.offset, -24.0, 24.0);
+        out.ratio = Tuner::toRatio (total);
+        if (inNote)
+        {
+            const bool held = edited.t.phase != Tuner::Phase::idle && edited.t.gapTime < kGapHold;
+            out.targetMidi = edited.isFixed() ? (held ? edited.note.target : -1.0f)
+                           : edited.note.mode == NoteMode::asSung || ! edited.t.hasTarget ? -1.0f : static_cast<float> (edited.t.target);
+        }
+        if (out.detectedMidi >= 0.0f)
+            out.outputMidi = static_cast<float> ((inNote ? edited.t.x : live.x) + total);
+        return out;
+    }
+};
+
 PitchCorrector::PitchCorrector() : impl (std::make_unique<Impl>()) {}
 PitchCorrector::~PitchCorrector() = default;
 
 void PitchCorrector::prepare (double sampleRate)
 {
-    impl->sampleRate = sampleRate >= 1000.0 && sampleRate <= 1.0e7 ? sampleRate : 48000.0;
+    impl->live.sampleRate = sampleRate >= 1000.0 && sampleRate <= 1.0e7 ? sampleRate : 48000.0;
     impl->reset();
 }
 
@@ -775,14 +1088,20 @@ void PitchCorrector::setParams (const CorrectorParams& p) noexcept   { impl->set
 void PitchCorrector::noteOn (int note) noexcept
 {
     if (note < 0 || note > 127) return;
-    impl->stack.push (note);
-    impl->retrigger = true;
+    for (auto* t : { &impl->live, &impl->edited.t })
+    {
+        t->stack.push (note);
+        t->retrigger = true;
+    }
 }
 
-void PitchCorrector::noteOff (int note) noexcept   { impl->stack.remove (note); }
-void PitchCorrector::allNotesOff() noexcept   { impl->stack.clear(); }
+void PitchCorrector::noteOff (int note) noexcept   { impl->live.stack.remove (note); impl->edited.t.stack.remove (note); }
+void PitchCorrector::allNotesOff() noexcept   { impl->live.stack.clear(); impl->edited.t.stack.clear(); }
 
-CorrectorOutput PitchCorrector::process (const PitchEstimate& e, int hopSamples) noexcept   { return impl->process (e, hopSamples); }
+CorrectorOutput PitchCorrector::process (const PitchEstimate& e, int hopSamples, const Note* note) noexcept
+{
+    return impl->process (e, hopSamples, note);
+}
 
 //======================================================================================================================
 bool VoiceKey::features (Features& f) const noexcept

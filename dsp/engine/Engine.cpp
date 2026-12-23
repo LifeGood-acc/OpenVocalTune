@@ -266,6 +266,196 @@ private:
     bool  open = false, floorKnown = false, voiceKnown = false, halfKnown = false, halfClear = false, lastHalfClear = false;
 };
 
+// Where the audio is on the host's timeline: a list of stretches in which time runs evenly. Hosts round their positions, jump, report the
+// same position for several blocks in a row, or nothing useful at all.
+class HostClock
+{
+public:
+    struct Place { double seconds = 0.0; std::uint32_t run = 0; bool known = false; };      // run: changes when the position jumps
+
+    void prepare (double newRate) noexcept   { rate = newRate; reset(); }
+    void reset() noexcept                    { count = 0; reported = std::numeric_limits<double>::quiet_NaN(); }
+
+    // `position`: the stream position of the sample that the host says is at `seconds`. Has to grow from call to call.
+    void set (std::int64_t position, double seconds) noexcept
+    {
+        bool known = std::abs (seconds) < farthest;                       // false for NaN
+        const Stretch* now = count > 0 ? &at (count - 1) : nullptr;
+        if (known && now != nullptr)
+        {
+            const double expected = now->known ? now->seconds + static_cast<double> (position - now->start) / rate : seconds;
+            const bool repeated = seconds == reported;
+            if (now->known && std::abs (seconds - expected) <= rounding) { reported = seconds; return; }
+            if (repeated && (! now->known || expected - seconds > 0.0))   // not updated, or standing still
+            {
+                if (now->known && expected - seconds < patience) return;
+                known = false;
+            }
+        }
+        reported = seconds;
+        if (! known && (now == nullptr || ! now->known)) return;          // still unknown
+
+        std::uint32_t run = now != nullptr ? now->run : 0;
+        if (! known || now == nullptr || ! now->known
+            || std::abs (seconds - now->seconds - static_cast<double> (position - now->start) / rate) > slip) ++run;
+        if (now != nullptr && now->start == position) --count;
+        if (count == size) { first = (first + 1) % size; --count; }
+        at (count++) = { position, seconds, run, known };
+    }
+
+    Place find (std::int64_t position) const noexcept
+    {
+        for (int i = count - 1; i >= 0; --i)
+        {
+            const Stretch& s = at (i);
+            if (s.start > position) continue;
+            if (! s.known) return {};
+            return { s.seconds + static_cast<double> (position - s.start) / rate, s.run, true };
+        }
+        return {};
+    }
+
+private:
+    static constexpr double farthest = 1.44e6;      // 400 h
+    static constexpr double rounding = 0.001;       // smaller differences are ignored: positions in ticks or milliseconds
+    static constexpr double slip     = 0.010;       // up to this the clock is corrected but goes on
+    static constexpr double patience = 0.250;       // the same position for longer than that: it stands still
+    static constexpr int    size     = 128;         // more jumps than that within the lag of the detector: the oldest are forgotten
+
+    struct Stretch { std::int64_t start = 0; double seconds = 0.0; std::uint32_t run = 0; bool known = false; };
+    Stretch&       at (int i) noexcept         { return stretches[static_cast<size_t> ((first + i) % size)]; }
+    const Stretch& at (int i) const noexcept   { return stretches[static_cast<size_t> ((first + i) % size)]; }
+
+    std::array<Stretch, size> stretches;
+    int first = 0, count = 0;
+    double rate = 48000.0, reported = 0.0;
+};
+
+// Puts pitch and level on the grid of the recording. The level is known at once, the pitch one detector lag later, and what the detector
+// says about a leap is only right after the leap has been confirmed; so a frame is finished some milliseconds after its audio.
+class SungRecorder
+{
+public:
+    void prepare (double newRate) noexcept   { rate = newRate; reset(); }
+    void reset() noexcept                    { cellCount = hopCount = 0; }
+
+    // mono[0] is at `place`, all of it in one stretch.
+    void audio (const HostClock::Place& place, const float* mono, int n) noexcept
+    {
+        for (int i = 0; i < n;)
+        {
+            const double t = place.seconds + i / rate;
+            const auto   k = static_cast<long long> (std::floor (t / frame + 0.5));
+            const double left = std::ceil (((static_cast<double> (k) + 0.5) * frame - t) * rate - 1.0e-6);
+            const int    end = i + static_cast<int> (std::clamp (left, 1.0, static_cast<double> (n - i)));
+            Cell& c = cell (k, place.run);
+            c.samples += end - i;
+            for (; i < end; ++i) c.level = std::max (c.level, std::abs (mono[i]));
+        }
+    }
+
+    // Once per detector hop: the pitch at `place` (MIDI, < 0 = unvoiced). `emit (SungPoint)` gets the frames that are complete.
+    template <class F> void pitch (const HostClock::Place& place, float midi, float confidence, double hopSeconds, F&& emit) noexcept
+    {
+        const int waiting = std::clamp (static_cast<int> (std::ceil (settle / hopSeconds)), 1, static_cast<int> (hops.size()) - 1);
+        for (int i = std::min (hopCount, static_cast<int> (hops.size()) - 1); i > 0; --i) hops[static_cast<size_t> (i)] = hops[static_cast<size_t> (i - 1)];
+        hops[0] = { place, midi, confidence };
+        hopCount = std::min (hopCount + 1, static_cast<int> (hops.size()));
+        repairLeap (waiting);
+        if (hopCount > waiting) assign (hops[static_cast<size_t> (waiting)], emit);
+    }
+
+    bool busy() const noexcept   { return cellCount > 0; }
+
+    // The detector starts anew: what it knew so far is final.
+    template <class F> void flush (F&& emit) noexcept
+    {
+        for (int i = hopCount - 1; i >= 0; --i) assign (hops[static_cast<size_t> (i)], emit);
+        hopCount = 0;
+    }
+
+private:
+    static constexpr double frame = SungTake::frameSeconds;
+    static constexpr double settle = 0.013;         // seconds the detector needs at most to get over a leap
+    static constexpr float  sure = 0.5f;            // confidence
+    static constexpr float  leap = 0.7f;            // semitones
+
+    struct Cell { long long k = 0; std::uint32_t run = 0; int samples = 0, voiced = 0, total = 0; float level = 0.0f; std::array<float, 8> midi {}; };
+    struct Hop  { HostClock::Place place; float midi = -1.0f, confidence = 0.0f; };
+
+    static bool isSure (const Hop& h) noexcept   { return h.midi >= 0.0f && h.confidence >= sure; }
+
+    // When the voice leaps, the detector sticks to the old pitch without conviction, or says nothing, until it is sure of the new one.
+    // The leap was where the conviction ended.
+    void repairLeap (int waiting) noexcept
+    {
+        if (hopCount < 3 || ! isSure (hops[0]) || isSure (hops[1])) return;
+        int from = 1;
+        while (from < hopCount && from <= waiting && ! isSure (hops[static_cast<size_t> (from)])) ++from;
+        if (from >= hopCount || from > waiting || std::abs (hops[static_cast<size_t> (from)].midi - hops[0].midi) < leap) return;
+        for (int i = 1; i < from; ++i) hops[static_cast<size_t> (i)].midi = hops[0].midi;
+    }
+
+    Cell& cell (long long k, std::uint32_t run) noexcept
+    {
+        for (int i = cellCount - 1; i >= std::max (0, cellCount - 3); --i)
+            if (at (i).k == k && at (i).run == run) return at (i);
+        if (cellCount == static_cast<int> (cells.size())) { first = (first + 1) % static_cast<int> (cells.size()); --cellCount; }
+        Cell& c = at (cellCount++);
+        c = {};
+        c.k = k;
+        c.run = run;
+        return c;
+    }
+
+    template <class F> void assign (const Hop& h, F&& emit) noexcept
+    {
+        const auto k = static_cast<long long> (std::floor (h.place.seconds / frame + 0.5));
+        for (int i = 0; h.place.known && i < cellCount; ++i)
+            if (at (i).k == k && at (i).run == h.place.run)
+            {
+                Cell& c = at (i);
+                ++c.total;
+                if (h.midi >= 0.0f && c.voiced < static_cast<int> (c.midi.size())) c.midi[static_cast<size_t> (c.voiced++)] = h.midi;
+                finish (i, emit);
+                return;
+            }
+        // After the end of the recording, or of a stretch of it.
+        int done = cellCount;
+        while (done > 0 && at (done - 1).total == 0) --done;
+        finish (done, emit);
+    }
+
+    // The first `n` cells are complete.
+    template <class F> void finish (int n, F&& emit) noexcept
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            Cell& c = at (0);
+            if (c.total > 0 && c.samples >= static_cast<int> (0.5 * frame * rate))
+            {
+                float midi = -1.0f;
+                if (2 * c.voiced >= c.total && c.voiced > 0)
+                {
+                    const auto middle = c.midi.begin() + (c.voiced - 1) / 2;
+                    std::nth_element (c.midi.begin(), middle, c.midi.begin() + c.voiced);
+                    midi = *middle;
+                }
+                emit (SungPoint { static_cast<double> (c.k) * frame, midi, c.level });
+            }
+            first = (first + 1) % static_cast<int> (cells.size());
+            --cellCount;
+        }
+    }
+
+    Cell& at (int i) noexcept   { return cells[static_cast<size_t> ((first + i) % static_cast<int> (cells.size()))]; }
+
+    double rate = 48000.0;
+    std::array<Cell, 32> cells;         // oldest first
+    std::array<Hop, 40>  hops;          // newest first
+    int first = 0, cellCount = 0, hopCount = 0;
+};
+
 struct NoteEvent { std::int64_t time = 0; int note = 0; bool on = false; };
 
 // Control values of one block that do not depend on the lane.
@@ -286,6 +476,8 @@ struct Lane
     VoiceType   voice   = VoiceType::altoTenor;
     QualityMode quality = QualityMode::highQuality;
     int latency = 0, controlLag = 0;
+    int reach = 0;                      // what the corrector says at stream position s is heard with the input of s - reach
+    int noteCursor = 0;                 // see NoteMap::at
 
     // Interpolation between two corrector results. The ramp needs one hop, which is part of controlLag.
     float ratioFrom = 1.0f, ratioTo = 1.0f, f0From = 0.0f, f0To = 0.0f;
@@ -295,6 +487,8 @@ struct Lane
     int   sinceRefresh = 0;
     CorrectorOutput last;
     float lastConfidence = 0.0f;
+    PitchEstimate heard;                // what the detector said last, 0 Hz = no voice
+    double rate = 48000.0;
 
     // Note events wait until the audio they were played with is the audio being analysed.
     std::array<NoteEvent, 256> notes;
@@ -313,6 +507,8 @@ struct Lane
         sinceRefresh = 0;
         last = {};
         lastConfidence = 0.0f;
+        heard = {};
+        noteCursor = 0;
         noteHead = noteCount = 0;
     }
 
@@ -330,6 +526,12 @@ struct Lane
         shifter->setControlLag (controlLag);
         reset();
         latency = std::max (0, shifter->latencySamples());
+
+        // With high quality the control waits for its audio. The short latencies leave no time for that: the newest control counts, for
+        // the audio that is played next (live) or for the frame in the making, half a latency earlier (low latency). Measured to 1 ms.
+        const int little = static_cast<int> (0.0005 * rate);
+        reach = q == QualityMode::live ? latency + little : q == QualityMode::lowLatency ? latency / 2 + little : controlLag;
+        reach = std::min (reach, controlLag);
     }
 
     void applyNote (const NoteEvent& e) noexcept
@@ -358,8 +560,15 @@ struct Lane
         corrector.allNotesOff();
     }
 
+    // The edited note for a corrector result at stream position `now`, which is reached one hop later.
+    const Note* noteFor (const NoteMap& map, const HostClock& clock, std::int64_t now) noexcept
+    {
+        const auto place = clock.find (now + std::max (1, detector.hopSamples()) - reach);
+        return place.known ? map.at (place.seconds, noteCursor) : nullptr;
+    }
+
     // The detector has a new estimate at stream position `now`.
-    void refresh (std::int64_t now) noexcept
+    void refresh (std::int64_t now, const Note* note) noexcept
     {
         while (noteCount > 0 && notes[static_cast<size_t> (noteHead)].time + controlLag <= now)
             applyOldestNote();
@@ -371,7 +580,8 @@ struct Lane
         // The shifter still sees every periodic sound, only the corrector is spared the noise.
         PitchEstimate sung = e;
         if (! gate.update (e)) { sung.hz = 0.0f; sung.voiced = false; }
-        last = corrector.process (sung, std::max (1, sinceRefresh));
+        last = corrector.process (sung, std::max (1, sinceRefresh), note);
+        heard = sung;
         lastConfidence = e.confidence;
         const float ratio = cleanParam (last.ratio, 0.25f, 4.0f, 1.0f);
 
@@ -430,6 +640,7 @@ struct Engine::Impl
             lane.detector.prepare (rate);
             lane.gate.prepare (rate);
             lane.corrector.prepare (rate);
+            lane.rate = rate;
             lane.frames.assign (block, {});
             for (auto& w : lane.wet) w.assign (block, 0.0f);
         }
@@ -466,6 +677,8 @@ struct Engine::Impl
         fadeLength   = samples (0.030);
         traceInterval = rate * 0.010;
         outputGuard.prepare (rate, longest + samples (0.050));
+        clock.prepare (rate);
+        recorder.prepare (rate);
         prepared = true;
         reset();
     }
@@ -479,6 +692,8 @@ struct Engine::Impl
         downmix.reset();
         outputGuard.reset();
         now = 0;
+        clock.reset();
+        recorder.reset();
         nextTrace = traceInterval;
         tracePeak = 0.0f;
         numHeld = 0;
@@ -586,7 +801,7 @@ struct Engine::Impl
     }
 
     //==============================================================================
-    void process (const float* const* in, float* const* out, int numChannels, int numSamples) noexcept
+    void process (const float* const* in, float* const* out, int numChannels, int numSamples, double hostSeconds) noexcept
     {
         if (numSamples <= 0 || numChannels <= 0) return;
         if (! prepared)
@@ -598,6 +813,7 @@ struct Engine::Impl
 
         const DenormalGuard guard;
         fresh = false;
+        clock.set (now, hostSeconds);
         const int used = std::min (numChannels, channels);
         for (int done = 0; done < numSamples;)
         {
@@ -633,6 +849,8 @@ struct Engine::Impl
             std::memcpy (mono.data(), wetIn[0].data(), sizeof (float) * count);
 
         autoSetup.process (mono.data(), n);
+        if (recording)
+            if (const auto place = clock.find (now); place.known) recorder.audio (place, mono.data(), n);       // one stretch: see process()
         fillFormantControls (n);
 
         auto& a = lanes[static_cast<size_t> (active)];
@@ -679,7 +897,7 @@ struct Engine::Impl
             if (lane.detector.pushSample (x))
             {
                 const int hop = lane.sinceRefresh;
-                lane.refresh (now + i);
+                lane.refresh (now + i, noteMap != nullptr ? lane.noteFor (*noteMap, clock, now + i) : nullptr);
                 if (reports) report (lane, now + i, hop);
             }
 
@@ -739,6 +957,7 @@ struct Engine::Impl
         {
             active = nextLane;
             nextLane = -1;
+            recorder.flush (push());    // the other detector has another lag
             fadePos = 0;
             updateTransition();         // the settings may have changed again during the crossfade
         }
@@ -766,6 +985,7 @@ struct Engine::Impl
     void report (const Lane& lane, std::int64_t position, int hop) noexcept
     {
         const bool voiced = lane.last.detectedMidi >= 0.0f && isFiniteBits (lane.last.detectedMidi);
+        if (recording || recorder.busy()) record (lane, position, hop);
 
         if (keyResetRequested.exchange (false, std::memory_order_acq_rel))
         {
@@ -797,6 +1017,39 @@ struct Engine::Impl
             pointsSinceKey = 0;
             publishKey();
         }
+    }
+
+    void record (const Lane& lane, std::int64_t position, int hop) noexcept
+    {
+        const bool voiced = lane.heard.voiced && lane.heard.hz > 0.0f;
+        // What the detector says is somewhat older than it announces. Measured with vibrato and slides on voice-like signals.
+        const double older = lane.voice == VoiceType::soprano ? 0.0025 : 0.0015;
+        recorder.pitch (clock.find (position - lane.detector.lagSamples() - static_cast<int> (older * rate)), voiced ? hzToMidi (lane.heard.hz) : -1.0f, lane.heard.confidence, hop / rate, push());
+    }
+
+    // Finished frames go to the message thread. Full: nobody is listening, drop them.
+    struct Push
+    {
+        Impl& e;
+        void operator() (const SungPoint& p) const noexcept
+        {
+            const auto head = e.sungHead.load (std::memory_order_relaxed);
+            if (head - e.sungTail.load (std::memory_order_acquire) >= e.sungPoints.size()) return;
+            e.sungPoints[head % e.sungPoints.size()] = p;
+            e.sungHead.store (head + 1, std::memory_order_release);
+        }
+    };
+    Push push() noexcept   { return { *this }; }
+
+    int popRecording (SungPoint* dst, int maxPoints) noexcept
+    {
+        if (dst == nullptr || maxPoints <= 0) return 0;
+        const auto tail  = sungTail.load (std::memory_order_relaxed);
+        const auto ready = sungHead.load (std::memory_order_acquire) - tail;
+        const auto n     = std::min (ready, static_cast<std::uint32_t> (maxPoints));
+        for (std::uint32_t i = 0; i < n; ++i) dst[i] = sungPoints[(tail + i) % sungPoints.size()];
+        sungTail.store (tail + n, std::memory_order_release);
+        return static_cast<int> (n);
     }
 
     int popTrace (TracePoint* dst, int maxPoints) noexcept
@@ -855,7 +1108,14 @@ struct Engine::Impl
     std::array<int, 128> held {};       // oldest first
     int numHeld = 0;
 
+    HostClock clock;
+    const NoteMap* noteMap = nullptr;
+    SungRecorder recorder;
+    bool recording = false;
+
     // Audio thread -> UI
+    std::array<SungPoint, 16384> sungPoints {};                 // 82 s
+    std::atomic<std::uint32_t> sungHead { 0 }, sungTail { 0 };
     std::array<TracePoint, 1024> trace {};      // power of two: the free-running indices may wrap
     std::atomic<std::uint32_t> traceHead { 0 }, traceTail { 0 };
     double traceInterval = 480.0, nextTrace = 480.0;
@@ -898,10 +1158,14 @@ void Engine::noteOn (int note) noexcept     { impl->note (note, true); }
 void Engine::noteOff (int note) noexcept    { impl->note (note, false); }
 void Engine::allNotesOff() noexcept         { impl->allNotesOff(); }
 
-void Engine::process (const float* const* in, float* const* out, int numChannels, int numSamples) noexcept
+void Engine::process (const float* const* in, float* const* out, int numChannels, int numSamples, double hostSeconds) noexcept
 {
-    impl->process (in, out, numChannels, numSamples);
+    impl->process (in, out, numChannels, numSamples, hostSeconds);
 }
+
+void Engine::setNotes (const NoteMap* map) noexcept           { impl->noteMap = map != nullptr && ! map->empty() ? map : nullptr; }
+void Engine::setRecording (bool on) noexcept                  { impl->recording = on; }
+int Engine::popRecording (SungPoint* dst, int max) noexcept   { return impl->popRecording (dst, max); }
 
 int Engine::popTrace (TracePoint* dst, int max) noexcept      { return impl->popTrace (dst, max); }
 KeyEstimate Engine::keyEstimate() const noexcept              { return Impl::unpack (impl->keyWord.load (std::memory_order_acquire)); }

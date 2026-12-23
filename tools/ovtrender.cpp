@@ -29,8 +29,12 @@ Sound
   --formant on|off                  preserve formants (on)
   --throat ST                       formant shift -12..12 (0)
   --voice soprano|altotenor|lowmale|instrument|bass                 (altotenor)
-  --quality high|low                (high)
+  --quality high|low|live           (high)
   --mix PCT  --gain DB  --bypass on|off                             (100, 0, off)
+Notes edited by hand; times are seconds from the start of the input
+  --take out.csv                    write what was sung: time,midi,level every 5 ms (midi at A = 440, -1 = unvoiced)
+  --findnotes out.csv               write the notes found in it: start,end,sung,mode,target,retune,vibrato
+  --editnotes in.csv                render with such a list; mode = auto, fixed or assung, retune -1 = as --retune, vibrato -1..1
 Program
   --shifter auto|psola|cycle|spectral                               (auto)
   --block N                         host block size (512)
@@ -202,7 +206,7 @@ struct Settings
 {
     ovt::EngineParams engine;
     ovt::ShifterKind shifter = ovt::ShifterKind::automatic;
-    std::string in, out, trace, midi;
+    std::string in, out, trace, midi, take, foundNotes, editedNotes;
     int block = 512, bits = 32;
     bool floatOut = true;
 };
@@ -259,13 +263,16 @@ Settings parse (int argc, char** argv)
         else if (o == "--formant")    e.formantPreserve = choice (o, v, onOff) != 0;
         else if (o == "--throat")     e.formantShiftSt = num (-12, 12);
         else if (o == "--voice")      e.voice = static_cast<ovt::VoiceType> (choice (o, v, { { "soprano", 0 }, { "altotenor", 1 }, { "lowmale", 2 }, { "instrument", 3 }, { "bass", 4 } }));
-        else if (o == "--quality")    e.quality = static_cast<ovt::QualityMode> (choice (o, v, { { "low", 0 }, { "high", 1 } }));
+        else if (o == "--quality")    e.quality = static_cast<ovt::QualityMode> (choice (o, v, { { "low", 0 }, { "high", 1 }, { "live", 2 } }));
         else if (o == "--mix")        e.mix = percent (0);
         else if (o == "--gain")       e.outputGainDb = num (-100, 24);
         else if (o == "--bypass")     e.bypass = choice (o, v, onOff) != 0;
         else if (o == "--shifter")    s.shifter = static_cast<ovt::ShifterKind> (choice (o, v, { { "psola", 0 }, { "cycle", 1 }, { "spectral", 2 }, { "auto", 3 } }));
         else if (o == "--block")      s.block = static_cast<int> (num (1, 65536));
         else if (o == "--trace")      s.trace = v;
+        else if (o == "--take")       s.take = v;
+        else if (o == "--findnotes")  s.foundNotes = v;
+        else if (o == "--editnotes")  s.editedNotes = v;
         else if (o == "--bits")
         {
             const int k = choice (o, v, { { "16", 16 }, { "24", 24 }, { "32f", 32 } });
@@ -293,6 +300,42 @@ std::vector<NoteEvent> parseMidi (const std::string& text, int rate)
     std::stable_sort (events.begin(), events.end(), [] (const auto& a, const auto& b) { return a.time != b.time ? a.time < b.time : (! a.on && b.on); });
     return events;
 }
+const char* const modeNames[] = { "auto", "fixed", "assung" };
+
+ovt::NoteList readNotes (const std::string& path)
+{
+    std::FILE* f = std::fopen (path.c_str(), "rb");
+    if (f == nullptr) fail ("cannot open " + path);
+    ovt::NoteList list;
+    char line[512];
+    for (int number = 1; std::fgets (line, sizeof line, f) != nullptr; ++number)
+    {
+        ovt::Note n;
+        char mode[16] = "";
+        const int fields = std::sscanf (line, " %lf , %lf , %f , %15[a-z] , %f , %f , %f", &n.start, &n.end, &n.sung, mode, &n.target, &n.retuneMs, &n.vibrato);
+        if (fields < 1 && (number == 1 || std::string_view (line).find_first_not_of (" \t\r\n") == std::string_view::npos)) continue;      // heading, empty line
+        int m = 0;
+        while (m < 3 && std::strcmp (mode, modeNames[m]) != 0) ++m;
+        if (fields != 7 || m == 3 || ! (n.end > n.start)) fail (path + ": cannot read line " + std::to_string (number));
+        n.mode = static_cast<ovt::NoteMode> (m);
+        list.push_back (n);
+    }
+    std::fclose (f);
+    std::uint32_t nextId = 1;
+    ovt::sanitise (list, nextId);
+    return list;
+}
+
+void writeNotes (const std::string& path, const ovt::NoteList& list)
+{
+    std::FILE* f = std::fopen (path.c_str(), "wb");
+    if (f == nullptr) fail ("cannot write " + path);
+    std::fputs ("start,end,sung,mode,target,retune,vibrato\n", f);
+    for (const auto& n : list)
+        std::fprintf (f, "%.3f,%.3f,%.3f,%s,%.3f,%.1f,%.2f\n", n.start, n.end, static_cast<double> (n.sung), modeNames[static_cast<int> (n.mode)],
+                      static_cast<double> (n.target), static_cast<double> (n.retuneMs), static_cast<double> (n.vibrato));
+    if (std::fclose (f) != 0) fail ("cannot write " + path);
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -318,6 +361,17 @@ int main (int argc, char** argv)
         for (int n; (n = engine.popTrace (points, 256)) > 0;) trace.insert (trace.end(), points, points + n);
     };
 
+    const ovt::NoteMap notes (s.editedNotes.empty() ? ovt::NoteList() : readNotes (s.editedNotes));
+    engine.setNotes (&notes);
+    const bool records = ! s.take.empty() || ! s.foundNotes.empty();
+    engine.setRecording (records);
+    std::vector<ovt::SungPoint> sung;
+    const auto drainTake = [&]
+    {
+        ovt::SungPoint points[256];
+        for (int n; (n = engine.popRecording (points, 256)) > 0;) sung.insert (sung.end(), points, points + n);
+    };
+
     std::size_t nextEvent = 0;
     const auto start = std::chrono::steady_clock::now();
     for (std::size_t p = 0; p < frames + latency;)
@@ -331,8 +385,9 @@ int main (int argc, char** argv)
 
         float* io[2] = { work[0].data() + p, work[static_cast<std::size_t> (numChannels - 1)].data() + p };
         engine.setParams (s.engine);
-        engine.process (io, io, numChannels, static_cast<int> (n));
+        engine.process (io, io, numChannels, static_cast<int> (n), static_cast<double> (p) / audio.rate);
         drain();
+        drainTake();
         p += n;
     }
     const double seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
@@ -361,6 +416,23 @@ int main (int argc, char** argv)
                               static_cast<double> (q.outputMidi), static_cast<double> (q.level));
         }
         if (std::fclose (f) != 0) fail ("cannot write " + s.trace);
+    }
+
+    if (! s.take.empty())
+    {
+        std::FILE* f = std::fopen (s.take.c_str(), "wb");
+        if (f == nullptr) fail ("cannot write " + s.take);
+        std::fputs ("time,midi,level\n", f);
+        for (const auto& q : sung) std::fprintf (f, "%.3f,%.4f,%.6f\n", q.time, static_cast<double> (q.midi), static_cast<double> (q.level));
+        if (std::fclose (f) != 0) fail ("cannot write " + s.take);
+    }
+    if (! s.foundNotes.empty())
+    {
+        ovt::SungTake take;
+        take.add (sung.data(), static_cast<int> (sung.size()));
+        auto found = ovt::findNotes (take, take.extent());
+        for (auto& n : found) n.target = n.sung;
+        writeNotes (s.foundNotes, found);
     }
 
     const double duration = static_cast<double> (frames + latency) / audio.rate;

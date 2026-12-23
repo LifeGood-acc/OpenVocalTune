@@ -1022,6 +1022,203 @@ void testKeyFinder()
 }
 } // namespace
 
+//======================================================================================================================
+// A contour with one edited note from 0.5 to 1.0 s.
+Note editedNote (double sung, double target, NoteMode mode = NoteMode::fixed)
+{
+    Note n;
+    n.id = 1; n.start = 0.5; n.end = 1.0; n.mode = mode;
+    n.sung = static_cast<float> (sung); n.target = static_cast<float> (target);
+    return n;
+}
+std::vector<Point> runWithNote (const CorrectorParams& p, const Contour& f, const Note& note, double t1 = 1.6, int hop = kHop)
+{
+    PitchCorrector c;
+    c.prepare (kRate);
+    std::vector<Point> r;
+    for (int n = 0; n * hop / kRate < t1; ++n)
+    {
+        const double t = n * hop / kRate, m = f (t);
+        c.setParams (p);
+        r.push_back ({ t, static_cast<float> (m), c.process (est (m), hop, t >= note.start && t < note.end ? &note : nullptr) });
+    }
+    return r;
+}
+
+void testEditedNotes()
+{
+    section ("Notes edited by hand");
+    const Contour phrase = [] (double t) { return t < 0.5 ? 60.2 : t < 1.0 ? 62.15 + 0.3 * std::sin (2 * pi * 5.5 * t) : t < 1.3 ? 59.8 : -1.0; };
+
+    // The user's word counts, not scale, Flex or amount. Any retune time gets there, because the note is moved as a whole.
+    for (float retune : { 0.0f, 20.0f, 100.0f, 400.0f })
+    {
+        double worst = 0;
+        for (double target : { 50.0, 59.0, 63.5, 64.25, 69.0, 74.0 })
+        {
+            auto p = params (retune, Scale::minorPentatonic, 4);
+            p.flexTune = 1.0f; p.amount = 0.0f;
+            const auto r = runWithNote (p, phrase, editedNote (62.15, target));
+            worst = std::max (worst, std::abs (meanOf (r, 0.6, 0.96, realOut) - target));
+        }
+        below (("distance from the target, semitones, retune " + std::to_string (static_cast<int> (retune))).c_str(), worst, retune > 200 ? 0.1 : 0.03);
+    }
+
+    // It arrives at once. The live correction would have to find out first.
+    {
+        const auto r = runWithNote (params (20), phrase, editedNote (62.15, 69));
+        below ("seconds until the note is within half a semitone", firstTime (r, 0.5, [] (const Point& q) { return std::abs (realOut (q) - 69) < 0.5; }), 0.008);
+        // The sound after it is the one without the edit.
+        const auto live = run (params (20), phrase, 1.6);
+        double before = 0, after = 0;
+        for (size_t i = 0; i < r.size(); ++i)
+        {
+            const double d = std::abs (st (r[i]) - st (live[i]));
+            if (r[i].t < 0.5 - 1e-6) before = std::max (before, d);
+            if (r[i].t > 1.012) after = std::max (after, d);
+        }
+        below ("difference before the note", before, 0.0);
+        below ("difference from 12 ms after it on", after, 0.0);
+    }
+
+    // The detector is an octave off: at the start for 30 ms, and in the middle for 100 ms.
+    for (double error : { -12.0, 12.0, -19.02, 24.0 })
+    {
+        const auto wrong = [&] (double t) { return phrase (t) + ((t > 0.5 && t < 0.53) || (t > 0.7 && t < 0.8) ? error : 0.0); };
+        const auto r = runWithNote (params (0), wrong, editedNote (62.15, 67));
+        double worst = 0;
+        for (const auto& q : r) if (q.t > 0.512 && q.t < 0.995) worst = std::max (worst, std::abs (phrase (q.t) + st (q) - 67));
+        below (("detector off by " + std::to_string (static_cast<int> (error)) + " semitones: largest error of the output").c_str(), worst, 0.35);
+    }
+    // But a scoop from an octave below is sung like that, and still gets where it belongs.
+    {
+        const auto scoop = [] (double t) { return t < 0.5 ? -1.0 : 50.0 + 12.0 * std::clamp ((t - 0.6) / 0.15, 0.0, 1.0); };
+        const auto r = runWithNote (params (20), scoop, editedNote (62, 64));
+        below ("scoop over an octave: error 60 ms into the note", std::abs (meanOf (r, 0.58, 0.60, realOut) - 64), 6.0);
+        below ("scoop over an octave: error in the end", std::abs (meanOf (r, 0.85, 0.98, realOut) - 64), 0.05);
+    }
+
+    // The detector still sees the note before for 20 ms (short latency). The shift must be the one of the new note, not of the old pitch.
+    {
+        const auto late = [&] (double t) { return t >= 0.5 && t < 0.52 ? 60.2 : phrase (t); };
+        const auto r = runWithNote (params (0), late, editedNote (62.15, 67));
+        double worst = 0;
+        for (const auto& q : r) if (q.t > 0.505 && q.t < 0.52) worst = std::max (worst, std::abs (phrase (q.t) + st (q) - 67));
+        below ("pitch of the note before for 20 ms: error of the output", worst, 0.35);
+    }
+
+    // After a rest there is nothing to glide from, and the ratio is there before the voice is.
+    {
+        const auto rest = [] (double t) { return t > 0.52 && t < 0.98 ? 61.7 : -1.0; };
+        const auto r = runWithNote (params (100), rest, editedNote (61.7, 66));
+        double worst = 0;
+        for (const auto& q : r) if (q.in >= 0) worst = std::max (worst, std::abs (realOut (q) - 66));
+        below ("after a rest: largest error from the first moment on", worst, 0.02);
+        below ("back at unity after it", std::abs (st (r.back())), 1e-3);
+    }
+
+    // As sung
+    {
+        const auto r = runWithNote (params (0), phrase, editedNote (62.15, 0, NoteMode::asSung));
+        below ("as sung: largest shift", peakOf (r, 0.503, 1.0, st), 1e-6);
+        auto p = params (0);
+        p.transposeSt = 3; p.detuneCents = 20;
+        const auto q = runWithNote (p, phrase, editedNote (62.15, 0, NoteMode::asSung));
+        below ("as sung, transposed by 3.2: largest error", peakOf (q, 0.503, 1.0, [] (const Point& x) { return st (x) - 3.2; }), 1e-5);
+        const auto v = runWithNote (p, phrase, editedNote (62.15, 65));
+        below ("fixed, transposed by 3.2", std::abs (meanOf (v, 0.6, 0.96, realOut) - 68.2), 0.02);
+    }
+
+    // Own settings of a note that the scale still decides
+    {
+        auto n = editedNote (62.15, 0, NoteMode::automatic);
+        n.retuneMs = 0;
+        const auto r = runWithNote (params (400), phrase, n);
+        below ("automatic, retune 0 in this note: distance from the scale note", peakOf (r, 0.55, 0.99, [] (const Point& q) { return realOut (q) - 62; }), 0.001);
+        n.retuneMs = -1;
+        const auto same = runWithNote (params (30), phrase, n), live = run (params (30), phrase, 1.6);
+        double d = 0;
+        for (size_t i = 0; i < same.size(); ++i) d = std::max (d, std::abs (st (same[i]) - st (live[i])));
+        below ("automatic without own settings: difference to live", d, 1e-6);
+    }
+
+    // Vibrato of the note adds to the knob.
+    {
+        const Contour sung = [] (double t) { return 62 + 0.4 * std::sin (2 * pi * 5.5 * t); };
+        double depth[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            auto n = editedNote (62, 64);
+            n.start = 0.5; n.end = 3; n.vibrato = static_cast<float> (i - 1);
+            depth[i] = amplitudeAt (runWithNote (params (100), sung, n, 3), 5.5, 1.5, 3, realOut);
+        }
+        within ("vibrato -1: depth left, of 0.39", depth[0], 0.0, 0.06);
+        within ("vibrato  0: depth", depth[1], 0.36, 0.41);
+        within ("vibrato +1: depth", depth[2], 0.70, 0.82);
+        auto n = editedNote (62, 64, NoteMode::asSung);
+        n.end = 3; n.vibrato = -1;
+        below ("as sung with vibrato -1: depth", amplitudeAt (runWithNote (params (100), sung, n, 3), 5.5, 1.5, 3, realOut), 0.06);
+    }
+
+    // Transition: from the note before into the edited one and out of it, without a step.
+    {
+        auto p = params (10);
+        p.transitionMs = 150;
+        const Contour held = [] (double t) { return t < 1.5 ? 60.0 : -1.0; };
+        const auto r = runWithNote (p, held, editedNote (60, 65));
+        within ("transition 150: way covered after 70 ms", meanOf (r, 0.568, 0.572, realOut), 61.5, 63.5);
+        within ("transition 150: arrived after 160 ms", meanOf (r, 0.66, 0.95, realOut), 64.97, 65.01);
+        below ("transition 150: largest step per hop", maxStep (r), 0.06);
+        within ("transition 150: way back after 70 ms", meanOf (r, 1.068, 1.072, realOut), 61.5, 63.5);
+    }
+
+    // Concert A is a matter of the target only.
+    {
+        auto p = params (0);
+        p.concertA = 432;
+        const double low = 12 * std::log2 (432.0 / 440.0);      // the test counts from 440
+        const auto r = runWithNote (p, phrase, editedNote (62.15, 65));
+        below ("concert A 432: distance from the target", std::abs (meanOf (r, 0.55, 0.99, realOut) - (65 + low)), 0.001);
+    }
+
+    // Edits while the note sounds, and nonsense.
+    {
+        PitchCorrector c;
+        c.prepare (kRate);
+        c.setParams (params (20));
+        std::mt19937 g (5);
+        double worst = 0, last = 0;
+        bool sane = true;
+        const auto before = allocations.load();
+        for (int i = 0; i < 60000; ++i)
+        {
+            auto n = editedNote (60, 60 + static_cast<int> (g() % 25) - 12, static_cast<NoteMode> (g() % 5));
+            n.id = static_cast<std::uint32_t> (g() % 3);
+            const float odd[] = { std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(), -1e30f, 1e30f, 0.0f };
+            if (g() % 4 == 0) n.target = odd[g() % 5];
+            if (g() % 4 == 0) n.sung = odd[g() % 5];
+            if (g() % 4 == 0) n.retuneMs = odd[g() % 5];
+            if (g() % 4 == 0) n.vibrato = odd[g() % 5];
+            if (g() % 8 == 0) n.end = std::numeric_limits<double>::quiet_NaN();
+            const auto o = c.process (est (g() % 5 == 0 ? -1.0 : 60 + 0.001 * static_cast<double> (g() % 1000)), kHop, g() % 3 == 0 ? nullptr : &n);
+            sane = sane && o.ratio >= 0.25f && o.ratio <= 4.0f && std::isfinite (o.outputMidi) && std::isfinite (o.targetMidi);
+        }
+        check (sane, "random notes: ratio 0.25 .. 4, everything finite", sane, "1");
+        below ("random notes: allocations", static_cast<double> (allocations.load() - before), 0);
+
+        // dragging the note while it sounds: no step
+        c.reset();
+        for (int i = 0; i < 1500; ++i)
+        {
+            const auto n = editedNote (60, 60 + i / 150);
+            const double s = ratioToSemitones (c.process (est (60), kHop, &n).ratio);
+            if (i > 0) worst = std::max (worst, std::abs (s - last));
+            last = s;
+        }
+        below ("dragging the note: largest step per hop of 0.7 ms, for a semitone", worst, 0.25);
+    }
+}
+
 int main()
 {
     testScales();
@@ -1040,6 +1237,7 @@ int main()
     testSampleRates();
     testFuzz();
     testKeyFinder();
+    testEditedNotes();
     std::printf ("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }
