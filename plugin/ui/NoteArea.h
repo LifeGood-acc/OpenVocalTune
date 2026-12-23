@@ -38,6 +38,7 @@ public:
     void zoomToFit();
     void setFollowing (bool);                            // the view keeps up with the song
     bool isFollowing() const noexcept                    { return following; }
+    const juce::String& currentHint() const noexcept     { return shownHint; }           // the owner shows it; empty = none
     void userMovedView();                                // by hand: no longer follows while the song plays
 
     //---------------------------------------------------------------------------------------------- selection and edits
@@ -106,6 +107,8 @@ private:
     void   rememberPlaces();
     std::uint32_t noteAt (juce::Range<double>) const noexcept;                           // the one that shares most time with it, 0 = none
     Hit    hitAt (juce::Point<float>) const;
+    bool   hasHandle (int index, bool atStart) const;
+    int    handledNote() const noexcept;                 // the one whose borders have handles, -1 = none
     float  nearestAllowed (float pitch) const noexcept;
     float  nextAllowed (float pitch, int direction) const noexcept;
 
@@ -135,6 +138,7 @@ private:
 
     void   scrollPitch (float semitones);
     double limitStart (double) const;
+    bool   anyNoteInSight() const;                       // or no note at all in this part of the song
     void   followSinging (double dt);
     void   autoScroll (double dt);
     void   repaintPlayLine (double position);
@@ -150,18 +154,21 @@ private:
     struct Words { juce::String title, text; };
     Words  emptyWords() const;
     juce::String hint() const;
+    void   updateHint();
 
     Processor& processor;
     juce::SharedResourcePointer<Fonts> fonts;
     juce::Font laneFont, labelFont, readoutFont, titleFont, textFont;
 
     // The view, and where it is moving to
-    double start = 0.0, length = 10.0, wantedStart = 0.0, wantedLength = 10.0;
+    double start = 0.0, length = 7.0, wantedStart = 0.0, wantedLength = 7.0;
     float  top = 64.0f, bottom = 50.0f;
-    bool   viewMoving = false, pitchFollows = true, pitchMoving = false, following = true, everShown = false;
+    bool   viewMoving = false, pitchFollows = true, followedPitch = true, pitchMoving = false, following = true, everShown = false;
     double lastFrame = 0.0, shownPosition = -1.0, drawnPosition = -1.0;
-    bool   wasPlaying = false, wasRecording = false;
-    juce::String shownHint;
+    bool   wasPlaying = false, wasRecording = false, snapPitch = false;                  // snap: no gliding to the next pitch range
+    float  lastHeight = 0.0f;
+    std::vector<float> sampled;
+    juce::String shownHint, shownWords;
 
     // The key, and the main knobs
     uint16_t mask = 0x0fff;

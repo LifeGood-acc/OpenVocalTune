@@ -6,7 +6,7 @@ using namespace juce;
 
 namespace
 {
-constexpr int overviewHeight = 26;
+constexpr int overviewHeight = 26, hintHeight = 22;
 
 Path recordIcon()
 {
@@ -44,6 +44,22 @@ Path fitIcon()                                                   // everything b
         p.startNewSubPath (side + inwards, 0.32f);
         p.lineTo (side, 0.5f);
         p.lineTo (side + inwards, 0.68f);
+    }
+    return p;
+}
+
+Path sizeIcon (bool larger)                                      // two arrows to the corners, or back from them
+{
+    Path p;
+    for (const auto s : { 1.0f, -1.0f })
+    {
+        const auto tip = larger ? 0.44f : 0.08f, tail = larger ? 0.08f : 0.44f, head = larger ? -0.28f : 0.28f;
+        const auto at = [s] (float x, float y) { return Point<float> (0.5f + s * x, 0.5f - s * y); };
+        p.startNewSubPath (at (tail, tail));
+        p.lineTo (at (tip, tip));
+        p.startNewSubPath (at (tip + head, tip));
+        p.lineTo (at (tip, tip));
+        p.lineTo (at (tip, tip + head));
     }
     return p;
 }
@@ -140,7 +156,7 @@ public:
             for (const auto byHand : { false, true })
                 if (const auto& r = byHand ? columns[(size_t) c].edited : columns[(size_t) c].untouched; r.high >= r.low)
                 {
-                    g.setColour (byHand ? t.accent : t.sung.withAlpha (0.55f));
+                    g.setColour (byHand ? t.accent : t.noteEdge.withAlpha (0.75f));
                     const auto half = byHand ? 1.75f : 1.0f;
                     g.fillRect (Rectangle<float>::leftTopRightBottom ((float) (c + offset), yFor (r.high) - half, (float) (c + offset + 1), yFor (r.low) + half));
                 }
@@ -206,6 +222,7 @@ NoteEditor::NoteEditor (Processor& p)
       fit ({}, "Zoom to fit", "Shows the whole recording.", PushButton::Style::quiet),
       follow ({}, "Follow the song", "Keeps the part that is playing in view. Scrolling while the song plays turns it off.", PushButton::Style::quiet),
       clear ("Clear", "Clear", "Deletes the recording and all notes. You can undo this.", PushButton::Style::quiet),
+      size ({}, "Larger notes", {}, PushButton::Style::quiet),
       yes ("Delete", "Delete recording and notes", "Deletes the recording and all notes. You can undo this.", PushButton::Style::primary),
       no ("Keep", "Keep recording and notes", "Nothing is deleted.", PushButton::Style::quiet),
       edits ("My edits", "Turn this off to hear the voice as in Live. Your edits are kept.")
@@ -216,7 +233,7 @@ NoteEditor::NoteEditor (Processor& p)
     closer.setIcon (zoomIcon (true), 12.0f, true);
     fit.setIcon (fitIcon(), 14.0f, true);
     follow.setIcon (followIcon(), 14.0f, true);
-    for (auto* b : { &record, &split, &join, &farther, &closer, &fit, &follow, &clear, &yes, &no })
+    for (auto* b : { &record, &split, &join, &farther, &closer, &fit, &follow, &clear, &size, &yes, &no })
     {
         b->setOnScreen();
         addAndMakeVisible (b);
@@ -248,6 +265,7 @@ NoteEditor::NoteEditor (Processor& p)
     closer.onClick = [this] { area.zoomStep (true); };
     fit.onClick = [this] { area.userMovedView(); area.zoomToFit(); };
     follow.onClick = [this] { area.setFollowing (! area.isFollowing()); };
+    size.onClick = [this] { NullCheckedInvocation::invoke (onSize, ! large); };
     clear.onClick = [this] { askToClear (true); };
     no.onClick = [this] { askToClear (false); };
     yes.onClick = [this]
@@ -265,6 +283,7 @@ NoteEditor::NoteEditor (Processor& p)
         showState();
     };
 
+    setLarge (false);
     processor.notesChanged.addChangeListener (this);
     showState();
 }
@@ -273,6 +292,14 @@ NoteEditor::~NoteEditor()
 {
     processor.notesChanged.removeChangeListener (this);
     area.onChange = nullptr;
+}
+
+void NoteEditor::setLarge (bool isLarge)
+{
+    large = isLarge;
+    size.setIcon (sizeIcon (! large), 13.0f, true);
+    size.setTitle (large ? "Smaller notes" : "Larger notes");
+    size.setTooltip (large ? "Brings back the keyboard and the other knobs." : "More room for the notes. Hides the keyboard and most knobs for now.");
 }
 
 void NoteEditor::changeListenerCallback (ChangeBroadcaster*)
@@ -333,6 +360,14 @@ void NoteEditor::showState()
     if (asking && ! something)
         askToClear (false);
 
+    if (hint != area.currentHint())
+    {
+        const auto moved = hint.isEmpty() != area.currentHint().isEmpty();
+        hint = area.currentHint();
+        if (moved)
+            resized();
+        repaint();
+    }
     if (hasSelection())
         bar.refresh();
     if (std::exchange (hadSelection, hasSelection()) != hasSelection())
@@ -345,7 +380,7 @@ void NoteEditor::askToClear (bool ask)
         return;
     area.finishEdits();
     asking = ask;
-    for (auto* b : { &split, &join, &farther, &closer, &fit, &follow, &clear })
+    for (auto* b : { &split, &join, &farther, &closer, &fit, &follow, &clear, &size })
         b->setVisible (! asking);
     yes.setVisible (asking);
     no.setVisible (asking);
@@ -360,6 +395,7 @@ void NoteEditor::resized()
     auto r = getLocalBounds();
     auto tools = r.removeFromTop (toolHeight).reduced (8, 5);
     overview->setBounds (r.removeFromBottom (overviewHeight));
+    hintArea = hint.isEmpty() ? Rectangle<int>() : r.removeFromBottom (hintHeight);
     area.setBounds (r);
 
     auto question = tools;
@@ -368,8 +404,10 @@ void NoteEditor::resized()
     tools.removeFromLeft (12);
     edits.setBounds (tools.removeFromLeft (92));
 
+    size.setBounds (tools.removeFromRight (28));
+    tools.removeFromRight (4);
     clear.setBounds (tools.removeFromRight (48));
-    tools.removeFromRight (8);
+    tools.removeFromRight (6);
     for (auto* b : { &follow, &fit, &closer, &farther })
     {
         b->setBounds (tools.removeFromRight (28));
@@ -390,6 +428,13 @@ void NoteEditor::paint (Graphics& g)
     g.fillAll (theme().display);
     g.setColour (theme().displayLine);
     g.fillRect (0, toolHeight - 1, getWidth(), 1);
+    if (! hintArea.isEmpty())
+    {
+        g.fillRect (hintArea.withHeight (1));
+        g.setColour (theme().displayText);
+        g.setFont (fonts->regular (12.5f));
+        g.drawText (hint, hintArea.withTrimmedTop (1), Justification::centred, false);
+    }
     if (asking)
     {
         g.setColour (theme().displayText);

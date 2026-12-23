@@ -19,6 +19,8 @@ public:
     void finishEdits()                                           { area.finishEdits(); }
     NoteBar& noteBar() noexcept                                  { return bar; }
     std::function<void()> onSelection;                           // some notes are selected, or none any more
+    void setLarge (bool);                                        // only the button; the owner makes the room
+    std::function<void (bool)> onSize;                           // the user wants more room, or less again
     bool hasSelection() const noexcept                           { return area.selection().count > 0; }
 
     void paint (juce::Graphics&) override;
@@ -36,8 +38,10 @@ private:
     NoteArea area;
     NoteBar bar;
     std::unique_ptr<Overview> overview;
-    PushButton record, split, join, farther, closer, fit, follow, clear, yes, no;
+    PushButton record, split, join, farther, closer, fit, follow, clear, size, yes, no;
     Switch edits;
-    bool asking = false, hadSelection = false, stale = false;
+    bool asking = false, hadSelection = false, stale = false, large = false;
+    juce::String hint;
+    juce::Rectangle<int> hintArea;                               // its own row, so that it never lies over notes
 };
 } // namespace ovt::ui

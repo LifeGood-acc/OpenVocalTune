@@ -50,6 +50,7 @@ private:
     Readout readout;
     std::unique_ptr<NoteEditor> notes;       // not in the MIDI variant
     std::unique_ptr<Segments> view;          // Live | Notes
+    bool notesLarge = false;                 // the Notes view takes the keyboard's and most knobs' place
     Notice latencyNotice, keyNotice, styleNotice;
 
     ChoiceMenu key, scale;

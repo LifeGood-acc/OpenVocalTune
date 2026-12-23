@@ -6,7 +6,11 @@ using namespace juce;
 
 namespace
 {
-constexpr float leastSpan = 13.0f, widestSpan = 26.0f;         // semitones on screen
+constexpr float leastBlock = 13.0f, tallestBlock = 30.0f;      // pixels; low lanes let the blocks stick out, so that they can always be grabbed
+constexpr float leastWidth = 8.0f;                             // that a note offers to the mouse, however short it is
+constexpr float handleReach = 10.0f;                           // beside a selected note: its borders can be dragged there, too
+constexpr double comfortableView = 7.0;                        // seconds: notes of fast singing are wide enough to read and to grab
+constexpr double dirt = 0.025;                                 // seconds: shorter pieces of the sung line that belong to no note are left out
 constexpr float lowestPitch = 12.0f, highestPitch = 110.0f;
 constexpr float dragStart = 3.0f;                              // pixels before a press becomes a drag
 constexpr float fineStep = 0.01f;                              // semitones per pixel with Shift: one cent
@@ -126,8 +130,8 @@ bool NoteArea::isEdited (const Note& n) noexcept
 Rectangle<float> NoteArea::blockOf (int index) const
 {
     const auto& n = notes()[(size_t) index];
-    const auto height = jmax (6.0f, laneHeight() - jmin (2.0f, laneHeight() * 0.12f));
-    const auto left = xFor (n.start), right = jmax (left + 1.0f, xFor (n.end) - 1.0f);
+    const auto height = jlimit (leastBlock, tallestBlock, laneHeight() - 2.0f);
+    const auto left = xFor (n.start), right = jmax (left + 1.5f, xFor (n.end) - 1.0f);
     return Rectangle<float>::leftTopRightBottom (left, 0.0f, right, height).withY (yFor (pitchOf (index)) - height * 0.5f);
 }
 
@@ -166,23 +170,51 @@ NoteArea::Hit NoteArea::hitAt (Point<float> at) const
     if (at.y < rulerHeight)
         return {};
 
-    // Narrow notes and shared borders: a few pixels of tolerance, the closest note wins
+    const auto& list = notes();
+    const auto levelWith = [&] (const Rectangle<float>& block) { return std::abs (at.y - block.getCentreY()) <= jmax (7.0f, block.getHeight() * 0.5f + 1.0f); };
+
+    // The closest note wins. A short one keeps its width for the mouse even where it touches a longer neighbour.
     Hit best;
     auto closest = 4.0f;
-    const auto& list = notes();
-    for (auto i = firstEndingAfter (timeFor (at.x - 4.0f)); i < (int) list.size() && xFor (list[(size_t) i].start) <= at.x + 4.0f; ++i)
+    for (auto i = firstEndingAfter (timeFor (at.x - leastWidth)); i < (int) list.size() && xFor (list[(size_t) i].start) <= at.x + leastWidth; ++i)
     {
         const auto block = blockOf (i);
-        if (std::abs (at.y - block.getCentreY()) > jmax (7.0f, block.getHeight() * 0.5f + 1.0f))
+        if (! levelWith (block))
             continue;
-        const auto distance = jmax (block.getX() - at.x, at.x - block.getRight() - 1.0f, 0.0f);
+        const auto isShort = block.getWidth() < leastWidth;
+        const auto offered = isShort ? block.withSizeKeepingCentre (leastWidth, block.getHeight()) : block;
+        const auto outside = jmax (offered.getX() - at.x, at.x - offered.getRight() - 1.0f, 0.0f);
+        const auto distance = outside > 0.0f || ! isShort ? outside : 0.1f * std::abs (at.x - block.getCentreX()) - 1.0f;
         if (distance >= closest)
             continue;
         closest = distance;
-        const auto zone = jmin (6.0f, block.getWidth() * 0.25f);
-        best = { block.getWidth() < 12.0f ? Part::body : at.x < block.getX() + zone ? Part::startEdge : at.x > block.getRight() - zone ? Part::endEdge : Part::body, i };
+        const auto zone = jlimit (2.0f, 6.0f, block.getWidth() * 0.25f);
+        best = { isShort ? Part::body : at.x < block.getX() + zone ? Part::startEdge : at.x > block.getRight() - zone ? Part::endEdge : Part::body, i };
+    }
+
+    // Beside the one selected note are handles for its borders
+    if (const auto i = handledNote(); i >= 0 && levelWith (blockOf (i)))
+    {
+        const auto block = blockOf (i);
+        if (at.x < block.getX() && at.x >= block.getX() - handleReach && hasHandle (i, true))
+            return { Part::startEdge, i };
+        if (at.x > block.getRight() && at.x <= block.getRight() + handleReach && hasHandle (i, false))
+            return { Part::endEdge, i };
     }
     return best;
+}
+
+int NoteArea::handledNote() const noexcept    { return selected.size() == 1 && ! splitting ? indexOf (selected.front()) : -1; }
+
+// Only into free space: a handle never lies over the note next door, whose border can be dragged where the two touch
+bool NoteArea::hasHandle (int index, bool atStart) const
+{
+    const auto other = index + (atStart ? -1 : 1);
+    if (other < 0 || other >= (int) notes().size())
+        return true;
+    const auto block = blockOf (index), next = blockOf (other);
+    const auto gap = atStart ? block.getX() - next.getRight() : next.getX() - block.getRight();
+    return gap > handleReach + 2.0f || std::abs (block.getCentreY() - next.getCentreY()) > block.getHeight() + 2.0f;
 }
 
 float NoteArea::nearestAllowed (float pitch) const noexcept
@@ -276,14 +308,15 @@ void NoteArea::sync()
         if (! processor.hostPlaying())
         {
             const auto all = content();
-            if (all.getLength() <= 14.0)
+            if (all.getLength() <= comfortableView + 1.0)
                 zoomToFit();
             else
             {
-                wantedLength = 10.0;
                 const auto position = processor.hostSeconds();
-                wantedStart = (all.contains (position) ? position : all.getStart()) - 0.6;
+                wantedLength = comfortableView;
+                wantedStart = (all.contains (position) ? position : notes().empty() ? all.getStart() : notes().front().start) - 0.4;
             }
+            snapPitch = true;
             start = wantedStart;
             length = wantedLength;
         }
@@ -323,11 +356,20 @@ void NoteArea::refreshSettings()
         knobs = k;
         sync();
     }
-    if (const auto now = notes().empty() ? emptyWords().title : hint(); now != shownHint)
+    updateHint();
+}
+
+void NoteArea::updateHint()
+{
+    if (const auto words = notes().empty() ? emptyWords().title : String(); words != shownWords)
+    {
+        shownWords = words;
+        repaint();
+    }
+    if (const auto now = hint(); now != shownHint)
     {
         shownHint = now;
-        pitchMoving = true;
-        repaint();
+        changed();
     }
 }
 
@@ -349,7 +391,17 @@ void NoteArea::frame (double now)
     }
     const auto recording = playing && processor.noteRecording();
     if (recording && ! wasRecording)
+    {
         setFollowing (true);
+        if (wantedLength > 9.0 || wantedLength < 3.0)
+        {
+            length = wantedLength = comfortableView;     // the notes come in at a size that can be read
+            viewMoving = false;
+        }
+    }
+    if (wasRecording && ! recording && ! notes().empty())
+        if (const auto next = (size_t) firstEndingAfter (start); next >= notes().size() || notes()[next].start > start + length)
+            showTime (notes().back().end - 0.8 * length, true);                          // stopped long after the last word
     if (playing != wasPlaying || recording != wasRecording)
         repaint();
     wasPlaying = playing;
@@ -388,6 +440,8 @@ void NoteArea::frame (double now)
     }
     autoScroll (dt);
 
+    if (! pitchFollows && (moved || pitchMoving) && drag == Drag::none && ! nudging)
+        pitchFollows = ! anyNoteInSight();               // scrolled up or down by hand, but now to a part that lies elsewhere
     if (pitchFollows && (moved || pitchMoving) && drag == Drag::none && ! nudging)
         followSinging (dt);
 
@@ -503,34 +557,62 @@ void NoteArea::scrollPitch (float semitones)
     repaint();
 }
 
+bool NoteArea::anyNoteInSight() const
+{
+    const auto& list = notes();
+    auto any = false;
+    for (auto i = firstEndingAfter (start); i < (int) list.size() && list[(size_t) i].start < start + length; ++i)
+    {
+        any = true;
+        if (const auto pitch = pitchOf (i); pitch > bottom && pitch < top)
+            return true;
+    }
+    return ! any;
+}
+
 void NoteArea::followSinging (double dt)
 {
     auto low = 1000.0f, high = -1000.0f;
-    const auto include = [&] (float pitch) { low = jmin (low, pitch); high = jmax (high, pitch); };
     const auto& list = notes();
     for (auto i = firstEndingAfter (start); i < (int) list.size() && list[(size_t) i].start < start + length; ++i)
+        for (const auto pitch : { pitchOf (i), list[(size_t) i].sung + knobs.tuning })
+        {
+            low = jmin (low, pitch);
+            high = jmax (high, pitch);
+        }
+
+    // The line as well, but only where most of it runs: single wrong readings and the tails of slides must not make the notes small
+    sampled.clear();
+    const auto until = wasRecording ? jmin (start + length, shownPosition) : start + length;
+    for (auto t = start; t < until; t += jmax (SungTake::frameSeconds, length / 400.0))
+        if (const auto f = processor.sungTake().at (t); f.midi >= 0.0f)
+            sampled.push_back (f.midi + knobs.tuning);
+    if (sampled.size() > 10)
     {
-        include (pitchOf (i));
-        include (list[(size_t) i].sung + knobs.tuning);
+        std::sort (sampled.begin(), sampled.end());
+        const auto tenth = sampled.size() / 10;
+        const auto bodyLow = sampled[tenth], bodyHigh = sampled[sampled.size() - 1 - tenth];
+        low = low > 900.0f ? bodyLow : jmin (low, jmax (bodyLow, low - 4.0f));
+        high = high < -900.0f ? bodyHigh : jmax (high, jmin (bodyHigh, high + 4.0f));
     }
-    if (wasRecording)
-        for (auto t = shownPosition - 1.0; t < shownPosition; t += 0.05)
-            if (const auto f = processor.sungTake().at (t); f.midi >= 0.0f)
-                include (f.midi + knobs.tuning);
 
     pitchMoving = false;
     if (high < low)
         return;
 
     // As in the live graph: a still background is easier to read, so it moves only when it has to
-    low -= shownHint.isEmpty() ? 2.0f : 3.2f;             // the hint lies over the lowest lanes
-    high += 2.5f;
+    const auto height = (float) getHeight() - rulerHeight;
+    const auto leastSpan = jlimit (13.0f, 18.0f, height / 26.0f), widestSpan = jlimit (26.0f, 40.0f, height / 12.5f);
+    const auto edge = 0.5f * leastBlock / laneHeight() + 0.2f;
+    const auto fits = low - edge >= bottom && high + edge <= top;
+    low -= 1.6f;
+    high += 1.8f;
     const auto wantedSpan = jlimit (leastSpan, widestSpan, high - low), span = top - bottom;
-    if (((low >= bottom - 0.01f && high <= top + 0.01f) || high - low > widestSpan) && span <= wantedSpan * 1.35f && span >= wantedSpan - 0.05f)
+    if (! snapPitch && (fits || high - low > widestSpan) && span <= wantedSpan * 1.35f && span >= wantedSpan - 2.0f)
         return;
     const auto centre = 0.5f * (low + high);
     const auto wantedTop = centre + wantedSpan * 0.5f, wantedBottom = centre - wantedSpan * 0.5f;
-    const auto step = everShown ? (float) (1.0 - std::exp (-dt * 7.0)) : 1.0f;
+    const auto step = everShown && ! std::exchange (snapPitch, false) ? (float) (1.0 - std::exp (-dt * 7.0)) : 1.0f;
     top += (wantedTop - top) * step;
     bottom += (wantedBottom - bottom) * step;
     pitchMoving = std::abs (wantedTop - top) + std::abs (wantedBottom - bottom) > 0.02f;
@@ -569,7 +651,21 @@ void NoteArea::autoScroll (double dt)
     else                            dragFrame (lastAt, addToSelection);
 }
 
-void NoteArea::resized()              { repaint(); }
+void NoteArea::resized()
+{
+    // A row more or less below the notes covers or uncovers some pitch and moves nothing. With much more room the lanes get taller.
+    const auto height = (float) getHeight() - rulerHeight;
+    if (lastHeight > 0.0f && height > 0.0f)
+    {
+        if (std::abs (height - lastHeight) < 40.0f)
+            bottom = top - (top - bottom) * height / lastHeight;
+        else
+            snapPitch = true;
+    }
+    lastHeight = height;
+    pitchMoving = true;
+    repaint();
+}
 
 //======================================================================================================
 // Selection
@@ -789,6 +885,7 @@ void NoteArea::setSplitting (bool shouldSplit)
     setMouseCursor (splitting ? MouseCursor::CrosshairCursor : MouseCursor::NormalCursor);
     if (splitting)
         announce (hint());
+    updateHint();
     repaint();
     changed();
 }
@@ -1079,6 +1176,7 @@ void NoteArea::mouseDown (const MouseEvent& e)
     pressedNothing = pressedId == 0;
     rememberPlaces();
     pressedAt = lastAt = e.position;
+    followedPitch = pitchFollows;
     lastMods = e.mods;
     drag = Drag::none;
     addToSelection = e.mods.isShiftDown() || commandDown (e.mods);
@@ -1145,9 +1243,9 @@ void NoteArea::mouseDrag (const MouseEvent& e)
                 return;
             drag = Drag::frame;
         }
-        else if (std::abs (onEdge ? moved.x : moved.y) < dragStart)
+        else if (jmax (std::abs (moved.y), onEdge ? std::abs (moved.x) : 0.0f) < dragStart)
             return;
-        else if (onEdge)
+        else if (onEdge && std::abs (moved.x) >= std::abs (moved.y))         // up or down always moves the note
         {
             beginPreview();
             drag = Drag::edge;
@@ -1174,6 +1272,11 @@ void NoteArea::mouseDrag (const MouseEvent& e)
 void NoteArea::mouseUp (const MouseEvent& e)
 {
     const auto was = drag;
+    if (was == Drag::notes || was == Drag::frame)
+    {
+        pitchFollows = followedPitch;                    // scrolling at the edge was only for the drag
+        pitchMoving = true;
+    }
     if (was == Drag::notes || was == Drag::edge)
         finishEdits();
     drag = Drag::none;
@@ -1420,8 +1523,10 @@ void NoteArea::paint (Graphics& g)
         Graphics::ScopedSaveState state (g);
         g.reduceClipRegion (area.getSmallestIntegerContainer());
         const auto from = timeFor (jmax (area.getX(), clip.getX()) - 8.0f), to = timeFor (jmin (area.getRight(), clip.getRight()) + 8.0f);
-        paintBlocks (g, from, to);
         paintCurves (g, from, to);
+        paintBlocks (g, from, to);
+        g.setColour (theme().noteInk.withAlpha (0.28f));                      // and its trace on the blocks
+        g.fillPath (sungShape);
         paintMarks (g, from, to);
 
         if (drag == Drag::frame && ! frameArea.isEmpty())
@@ -1476,23 +1581,64 @@ void NoteArea::paintBlocks (Graphics& g, double from, double to)
 {
     const auto& t = theme();
     const auto& list = notes();
-    const auto far = length / jmax (1.0, (double) getWidth() - (double) pitchLabelWidth) > SungTake::frameSeconds * (double) tooManyFrames;
-    const auto calm = t.accent.withAlpha (knobs.bypassed ? 0.12f : t.targetAlpha + (far ? 0.25f : 0.10f));
-    for (auto i = firstEndingAfter (from); i < (int) list.size() && list[(size_t) i].start < to; ++i)
+    const auto first = firstEndingAfter (from);
+    const auto clip = g.getClipBounds().toFloat();
+    const auto fill = [&] (Rectangle<float> r)            { if (r.getWidth() < 6.0f) g.fillRect (r); else g.fillRoundedRectangle (r, 2.5f); };
+    const auto outline = [&] (Rectangle<float> r, float w) { if (r.getWidth() < 6.0f) g.drawRect (r, jmin (w, r.getWidth() * 0.3f)); else g.drawRoundedRectangle (r.reduced (0.5f * w), 2.5f, w); };
+
+    // Three kinds that differ in more than colour: calm blocks chosen by the plug-in; bright ones with a mark in the corner set by hand;
+    // hollow ones with a broken line left as sung. Switched off, the edits are only outlines.
+    for (auto i = first; i < (int) list.size() && list[(size_t) i].start < to; ++i)
     {
         const auto& n = list[(size_t) i];
         const auto block = blockOf (i);
-        if (n.mode == NoteMode::asSung)
-            g.setColour (t.sung.withAlpha (knobs.on ? 0.10f : 0.05f));
-        else if (n.mode == NoteMode::fixed)
-            g.setColour (knobs.on ? t.accent.withAlpha (knobs.bypassed ? 0.25f : t.targetAlpha + 0.38f) : t.displayMuted.withAlpha (0.12f));
+        const auto byHand = isEdited (n), hollow = n.mode == NoteMode::asSung;
+        const auto alpha = knobs.bypassed ? 0.5f : 1.0f;
+        if (hollow)
+        {
+            g.setColour (t.display.withAlpha (0.3f));
+            fill (block);
+            g.setColour ((knobs.on ? t.displayText : t.displayMuted).withAlpha (alpha));
+            for (auto x = block.getX() + 8.0f * std::floor (jmax (0.0f, clip.getX() - block.getX()) / 8.0f); x < jmin (block.getRight(), clip.getRight()); x += 8.0f)
+            {
+                const auto w = jmin (5.0f, block.getRight() - x);
+                g.fillRect (x, block.getY(), w, 1.5f);
+                g.fillRect (x, block.getBottom() - 1.5f, w, 1.5f);
+            }
+            g.fillRect (block.withWidth (1.5f));
+            g.fillRect (block.withLeft (block.getRight() - 1.5f));
+        }
+        else if (byHand && ! knobs.on)
+        {
+            g.setColour (t.display.withAlpha (0.75f));
+            fill (block);
+            g.setColour (t.displayMuted);
+            outline (block, 1.0f);
+        }
         else
-            g.setColour (calm);
-        g.fillRect (block);
+        {
+            if (block.getWidth() < 4.0f)
+            {
+                g.setColour ((byHand ? t.corrected : t.noteEdge).withAlpha (alpha));        // too narrow for an outline
+                g.fillRect (block);
+                continue;
+            }
+            g.setColour ((byHand ? t.accent : t.note).withAlpha (alpha));
+            fill (block);
+            g.setColour ((byHand ? t.accent.interpolatedWith (t.displayText, 0.45f) : t.noteEdge).withAlpha (alpha));
+            outline (block, byHand ? 1.5f : 1.0f);
+        }
+        if (byHand && ! hollow && block.getWidth() >= 7.0f)
+        {
+            Path corner;
+            corner.addTriangle (block.getRight() - 7.0f, block.getY(), block.getRight(), block.getY(), block.getRight(), block.getY() + 7.0f);
+            g.setColour ((knobs.on ? t.accentInk : t.displayMuted).withAlpha (alpha));
+            g.fillPath (corner);
+        }
         if (n.id == hovered && drag == Drag::none)
         {
-            g.setColour (t.displayText.withAlpha (0.10f));
-            g.fillRect (block);
+            g.setColour (t.displayText.withAlpha (0.22f));
+            fill (block);
         }
     }
 }
@@ -1501,71 +1647,82 @@ void NoteArea::paintMarks (Graphics& g, double from, double to)
 {
     const auto& t = theme();
     const auto& list = notes();
+    const auto first = firstEndingAfter (from);
 
     // Where the moved notes come from
     if (previewing && (drag == Drag::notes || nudging) && std::abs (shownMove) > 0.0005f)
     {
-        g.setColour (t.displayMuted.withAlpha (0.6f));
-        for (auto i = firstEndingAfter (from); i < (int) list.size() && list[(size_t) i].start < to; ++i)
+        g.setColour (t.displayMuted);
+        for (auto i = first; i < (int) list.size() && list[(size_t) i].start < to; ++i)
             if (isSelected (list[(size_t) i].id))
                 if (const auto b = std::find_if (base.begin(), base.end(), [&] (const Note& n) { return n.id == list[(size_t) i].id; }); b != base.end())
                     g.drawRect (blockOf (i).withCentre ({ blockOf (i).getCentreX(), yFor (basePitch[(size_t) (b - base.begin())]) }), 1.0f);
     }
 
+    // The chosen ones on top of their neighbours: a light ring, kept apart from the block by a dark one
+    for (auto i = first; i < (int) list.size() && list[(size_t) i].start < to; ++i)
+        if (isSelected (list[(size_t) i].id))
+        {
+            const auto block = blockOf (i);
+            g.setColour (t.display);
+            g.drawRoundedRectangle (block.expanded (0.75f), 3.0f, 1.5f);
+            g.setColour (t.displayText);
+            g.drawRoundedRectangle (block.expanded (2.25f), 4.0f, 2.0f);
+        }
+    if (const auto i = handledNote(); i >= 0 && drag != Drag::notes && ! nudging)
+    {
+        const auto block = blockOf (i);
+        const auto height = block.getHeight() * 0.6f;
+        for (const auto atStart : { true, false })
+        {
+            if (! hasHandle (i, atStart))
+                continue;
+            const auto x = atStart ? block.getX() - 7.0f : block.getRight() + 7.0f;
+            const auto grip = Rectangle<float> (3.5f, height).withCentre ({ x, block.getCentreY() });
+            g.setColour (t.display);
+            g.fillRoundedRectangle (grip.expanded (1.5f), 3.0f);
+            g.setColour (t.displayText);
+            g.fillRoundedRectangle (grip, 1.75f);
+        }
+    }
+
+    // Names: inside the block if they fit, else beside the notes that matter now
     g.setFont (labelFont);
-    for (auto i = firstEndingAfter (from); i < (int) list.size() && list[(size_t) i].start < to; ++i)
+    for (auto i = first; i < (int) list.size() && list[(size_t) i].start < to; ++i)
     {
         const auto& n = list[(size_t) i];
-        const auto chosen = isSelected (n.id), byHand = isEdited (n);
-        if (! chosen && ! byHand && n.id != hovered)
-            continue;
         const auto block = blockOf (i);
-        const auto strong = knobs.on ? 1.0f : 0.55f;
-
-        if (n.mode == NoteMode::asSung && block.getWidth() > 6.0f)
-        {
-            // Broken line: left alone
-            g.setColour (t.sung.withAlpha (strong));
-            for (auto x = block.getX(); x < block.getRight(); x += 8.0f)
-                if (x + 5.0f > g.getClipBounds().toFloat().getX())
-                {
-                    const auto w = jmin (5.0f, block.getRight() - x);
-                    g.fillRect (x, block.getY(), w, 1.5f);
-                    g.fillRect (x, block.getBottom() - 1.5f, w, 1.5f);
-                    if (x > g.getClipBounds().toFloat().getRight())
-                        break;
-                }
-            g.fillRect (block.withWidth (1.5f));
-            g.fillRect (block.withLeft (block.getRight() - 1.5f));
-        }
-        else if (byHand)
-        {
-            g.setColour ((knobs.on ? t.accent.interpolatedWith (t.displayText, 0.12f) : t.displayMuted).withAlpha (strong));
-            if (block.getWidth() > 4.0f)
-                g.drawRect (block, 1.5f);
-            else
-                g.fillRect (block);
-        }
-        if (chosen)
-        {
-            g.setColour (t.displayText);
-            g.drawRect (block.expanded (block.getWidth() > 6.0f ? 1.0f : 1.5f, 1.0f), 2.0f);
-        }
-
-        // Its name above it, where there is room
-        if (n.id == pressedId && (drag == Drag::notes || drag == Drag::edge))
+        const auto byHand = isEdited (n), hollow = n.mode == NoteMode::asSung;
+        const auto matters = byHand || n.id == hovered || isSelected (n.id);
+        if (block.getWidth() < 14.0f && ! matters)
             continue;
         const auto pitch = pitchOf (i);
         const auto cents = roundToInt (100.0f * (pitch - (float) roundToInt (pitch)));
-        const auto text = n.mode == NoteMode::asSung ? String ("as sung") : noteName (roundToInt (pitch), false) + (cents == 0 ? String() : (cents > 0 ? " +" : " -") + String (std::abs (cents)));
-        const auto room = ((size_t) i + 1 < list.size() ? xFor (list[(size_t) i + 1].start) : (float) getWidth()) - block.getX() - 3.0f;
-        if (const auto width = GlyphArrangement::getStringWidth (labelFont, text); width <= room)
+        const auto name = noteName (roundToInt (pitch), false);
+        const auto text = hollow ? String ("as sung") : name + (cents == 0 ? String() : (cents > 0 ? " +" : " -") + String (std::abs (cents)));
+        const auto width = GlyphArrangement::getStringWidth (labelFont, text);
+        const auto visible = block.getIntersection (pitchBounds());
+        const auto quiet = byHand && ! knobs.on;
+        if (const auto corner = byHand && ! hollow ? 6.0f : 0.0f; width + 4.0f + corner <= visible.getWidth())
         {
-            const auto above = block.getY() - 15.0f > rulerHeight;
-            const Rectangle<float> place (jmax (block.getX(), pitchLabelWidth + 2.0f), above ? block.getY() - 15.0f : block.getBottom() + 2.0f, width + 2.0f, 13.0f);
-            g.setColour (t.display.withAlpha (0.55f));
+            const auto place = visible.withTrimmedLeft (width + 8.0f + corner <= visible.getWidth() ? 4.0f : 2.0f);
+            g.setColour (hollow || quiet ? t.display.withAlpha (0.8f) : (byHand ? t.accent : t.note).withAlpha (knobs.bypassed ? 0.0f : 1.0f));
+            g.fillRect (place.withWidth (width + 1.0f).reduced (0.0f, 2.0f));                // keeps the trace out of the letters
+            g.setColour (hollow || quiet ? (quiet ? t.displayMuted : t.displayText) : byHand ? t.accentInk : t.noteInk);
+            g.drawText (text, place, Justification::centredLeft, false);
+            continue;
+        }
+        if (! matters || (n.id == pressedId && (drag == Drag::notes || drag == Drag::edge)))
+            continue;
+        const auto room = ((size_t) i + 1 < list.size() ? jmax (xFor (list[(size_t) i + 1].start), block.getRight()) : (float) getWidth()) - block.getX() - 1.0f;
+        if (width <= room || n.id == lead || n.id == hovered)
+        {
+            const auto above = block.getY() - 18.0f > rulerHeight;
+            const Rectangle<float> place (jlimit (pitchLabelWidth + 2.0f, jmax (pitchLabelWidth + 2.0f, (float) getWidth() - width - 4.0f), block.getX()),
+                                          above ? block.getY() - 18.0f : block.getBottom() + 5.0f, width + 2.0f, 13.0f);
+            g.setColour (t.display.withAlpha (0.8f));
             g.fillRect (place.expanded (1.0f, 0.0f));
-            g.setColour (t.displayText.withAlpha (strong));
+            g.setColour (quiet ? t.displayMuted : t.displayText);
             g.drawText (text, place, Justification::centredLeft, false);
         }
     }
@@ -1623,13 +1780,13 @@ void NoteArea::addPhrase (bool singleFrames)
         shape.closeSubPath();
     };
 
-    add (sungShape, 0, columns.size(), &Column::sungLow, &Column::sungHigh, [] (const Column& c) { return 0.7f + 1.5f * std::sqrt (jlimit (0.0f, 1.0f, c.level)); });
+    add (sungShape, 0, columns.size(), &Column::sungLow, &Column::sungHigh, [] (const Column& c) { return 0.45f + 0.35f * std::sqrt (jlimit (0.0f, 1.0f, c.level)); });
     for (size_t i = 0; i < columns.size();)
     {
         auto end = i;
         while (end < columns.size() && columns[end].tuned)
             ++end;
-        add (tunedShape, i, end, &Column::tunedLow, &Column::tunedHigh, [] (const Column&) { return 1.1f; });
+        add (tunedShape, i, end, &Column::tunedLow, &Column::tunedHigh, [] (const Column&) { return 0.75f; });
         i = jmax (end, i + 1);
     }
     columns.clear();
@@ -1645,6 +1802,8 @@ void NoteArea::paintCurves (Graphics& g, double from, double to)
     // shimmers while the view moves.
     const auto perPixel = length / jmax (1.0, (double) getWidth() - (double) pitchLabelWidth);
     const auto perColumn = jmax ((int64) 1, (int64) std::ceil (perPixel / frame));
+    sungShape.clear();
+    tunedShape.clear();
     if (perColumn > tooManyFrames)
         return;                                          // notes narrower than the line is wide: the blocks say it all
     from = (std::floor (from / (frame * (double) perColumn)) - 1.0) * frame * (double) perColumn - 0.5 * frame;
@@ -1654,19 +1813,27 @@ void NoteArea::paintCurves (Graphics& g, double from, double to)
     auto index = firstEndingAfter (from);
     for (int back = 0; back < 6 && index > 0 && index < count && list[(size_t) index].start - list[(size_t) index - 1].end < 0.01; ++back)
         --index;
-    const auto begin = index < count ? jmin (from, list[(size_t) index].start) : from;
+    const auto begin = jmin (from - 2.0 * dirt, index < count ? list[(size_t) index].start : from);
+    to += 2.0 * dirt;                                    // a piece that goes on outside is not a short one
 
-    sungShape.clear();
-    tunedShape.clear();
     columns.clear();
 
     // A simple picture of what the correction does: the pitch error goes away at the retune speed.
     const Note* note = nullptr;
     auto tracked = -1;
-    double lastTime = -1.0e9;
+    double lastTime = -1.0e9, pieceStart = 0.0;
+    auto shows = false, belongs = false;
     int64 lastColumn = 0;
     auto lastSung = 0.0f, lastTuned = 0.0f, correction = 0.0f, average = 0.0f, target = 0.0f, amount = 0.0f, speed = 1.0f, wobble = 0.0f;
     const auto averaging = (float) (1.0 - std::exp (-frame / 0.12));
+
+    const auto finishPiece = [&]
+    {
+        if (! belongs && lastTime - pieceStart + frame < dirt)
+            columns.clear();
+        addPhrase (perColumn == 1);
+        belongs = false;
+    };
 
     processor.sungTake().visit ({ begin, to }, [&] (double time, SungTake::Frame f)
     {
@@ -1686,6 +1853,7 @@ void NoteArea::paintCurves (Graphics& g, double from, double to)
         {
             const auto glide = ! fresh && tracked >= 0;
             tracked = index;
+            shows = isEdited (*note) || isSelected (note->id);                               // what will come out matters where something was changed
             const auto byScale = ! knobs.on || note->mode != NoteMode::fixed;
             target = byScale && (size_t) index < automatic.size() ? automatic[(size_t) index].target : note->target;
             amount = knobs.on && note->mode == NoteMode::asSung ? 0.0f : knobs.amount;
@@ -1701,19 +1869,23 @@ void NoteArea::paintCurves (Graphics& g, double from, double to)
             correction += speed * (amount * (target - withVibrato) - correction);
         const auto tuned = withVibrato + correction;
 
+        const auto broken = time - lastTime > 1.5 * frame || std::abs (sung - lastSung) > 5.0f;
+        if (broken)
+        {
+            finishPiece();
+            pieceStart = time;
+        }
+        belongs = belongs || (note != nullptr && std::abs (f.midi - note->sung) < 4.0f);
         if (time >= from)
         {
             const auto number = (int64) std::llround (time / frame);
             const auto column = number >= 0 ? number / perColumn : -((-number + perColumn - 1) / perColumn);
-            const auto broken = columns.empty() || time - lastTime > 1.5 * frame || std::abs (sung - lastSung) > 5.0f;
-            if (broken)
-                addPhrase (perColumn == 1);
-            if (broken || column != lastColumn)
+            if (columns.empty() || column != lastColumn)
             {
                 const auto x = xFor (((double) (column * perColumn) + 0.5 * (double) (perColumn - 1)) * frame);
-                const auto join = ! broken && perColumn > 1;           // reaches up to its neighbour, so that steep parts stay closed
+                const auto join = ! columns.empty() && perColumn > 1;           // reaches up to its neighbour, so that steep parts stay closed
                 columns.push_back ({ x, join ? jmin (sung, lastSung) : sung, join ? jmax (sung, lastSung) : sung,
-                                     join ? jmin (tuned, lastTuned) : tuned, join ? jmax (tuned, lastTuned) : tuned, f.level, note != nullptr });
+                                     join ? jmin (tuned, lastTuned) : tuned, join ? jmax (tuned, lastTuned) : tuned, f.level, note != nullptr && shows });
             }
             else
             {
@@ -1723,7 +1895,7 @@ void NoteArea::paintCurves (Graphics& g, double from, double to)
                 c.tunedLow = jmin (c.tunedLow, tuned);
                 c.tunedHigh = jmax (c.tunedHigh, tuned);
                 c.level = jmax (c.level, f.level);
-                c.tuned = c.tuned || note != nullptr;
+                c.tuned = c.tuned || (note != nullptr && shows);
             }
             lastColumn = column;
         }
@@ -1731,13 +1903,13 @@ void NoteArea::paintCurves (Graphics& g, double from, double to)
         lastSung = sung;
         lastTuned = tuned;
     });
-    addPhrase (perColumn == 1);
+    finishPiece();
 
-    g.setColour (theme().sung.withAlpha (0.78f));
+    g.setColour (theme().sung.withAlpha (0.62f));
     g.fillPath (sungShape);
     if (! knobs.bypassed)
     {
-        g.setColour (theme().corrected);
+        g.setColour (theme().corrected.withAlpha (0.85f));
         g.fillPath (tunedShape);
     }
 }
@@ -1817,7 +1989,7 @@ String NoteArea::hint() const
         return processor.hostPlaying() ? String() : String ("Press play in your music program");
     if (! processor.notesOn())
         return "Your edits are off. You hear the voice as in Live.";
-    return std::any_of (notes().begin(), notes().end(), isEdited) || everDragged ? String() : String ("Drag a note up or down to change it");
+    return everDragged || std::any_of (notes().begin(), notes().end(), isEdited) ? String() : String ("Drag a note up or down to change it");
 }
 
 void NoteArea::paintMessage (Graphics& g)
@@ -1842,21 +2014,6 @@ void NoteArea::paintMessage (Graphics& g)
         g.setFont (titleFont);
         g.drawText (words.title, box.withTrimmedTop (14.0f).withHeight (24.0f), Justification::centred, false);
         layout.draw (g, Rectangle<float> (380.0f, layout.getHeight()).withPosition (box.getCentreX() - 190.0f, box.getY() + 45.0f));
-        return;
-    }
-    if (const auto text = hint(); text.isNotEmpty() && drag == Drag::none)
-    {
-        const auto width = GlyphArrangement::getStringWidth (laneFont.withPointHeight (12.5f), text) + 24.0f;
-        const auto box = pitchBounds().removeFromBottom (32.0f).withTrimmedBottom (8.0f).withSizeKeepingCentre (width, 24.0f);
-        if (! g.getClipBounds().toFloat().intersects (box))
-            return;
-        g.setColour (t.display.withAlpha (0.92f));
-        g.fillRoundedRectangle (box, 4.0f);
-        g.setColour (t.displayMuted.withAlpha (0.6f));
-        g.drawRoundedRectangle (box.reduced (0.5f), 4.0f, 1.0f);
-        g.setColour (t.displayText);
-        g.setFont (laneFont.withPointHeight (12.5f));
-        g.drawText (text, box, Justification::centred, false);
     }
 }
 } // namespace ovt::ui

@@ -26,6 +26,8 @@ struct Theme
     juce::Colour accentText;                              // the accent as lettering on the body
     juce::Colour corrected, sung;                         // the two lines of the graph; always different in width and brightness, too
 
+    juce::Colour note, noteEdge, noteInk;                 // notes in the Notes view the plug-in tunes by itself. Set by hand: accent and accentInk
+
     juce::Colour whiteOn, whiteOff, blackOn, blackOff;    // keys: allowed, not allowed
     juce::Colour whiteOnInk, whiteOffInk, blackOnInk, blackOffInk;
 

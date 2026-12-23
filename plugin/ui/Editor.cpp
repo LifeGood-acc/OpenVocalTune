@@ -17,7 +17,7 @@ constexpr int heroTop = 50, heroBottom = 350, stripBottom = 466;
 constexpr int graphLeft = 214, graphRight = 848;
 }
 
-namespace { const Identifier notesViewProperty { "notesView" }; }      // not saved: lasts as long as the plug-in is loaded
+namespace { const Identifier notesViewProperty { "notesView" }, notesLargeProperty { "notesLarge" }; }      // not saved: last as long as the plug-in is loaded
 
 struct MainPanel::BypassButton final : public PushButton
 {
@@ -170,12 +170,16 @@ MainPanel::MainPanel (Processor& p)
             showNotes (choice == 1);
             refresh();
         };
+        notes->onSize = [this] (bool large)
+        {
+            processor.apvts.state.setProperty (notesLargeProperty, large, nullptr);
+            showNotes (true);
+        };
         notes->onSelection = [this] { showNotes (view->selected() == 1); };
         addChildComponent (*notes);
         addChildComponent (notes->noteBar());
         addAndMakeVisible (*view);
         graph.setCoveredTop (NoteEditor::toolHeight);
-        showNotes (p.apvts.state.getProperty (notesViewProperty, p.noteRecording() || ! p.sungTake().empty()));
     }
     addChildComponent (autoReport);
     addChildComponent (latencyNotice);
@@ -191,6 +195,8 @@ MainPanel::MainPanel (Processor& p)
     knob (id::gain,       "Gain",      "Output volume.");
 
     setSize (width, height);        // lays out the children, so it comes after all of them exist
+    if (notes != nullptr)
+        showNotes (p.apvts.state.getProperty (notesViewProperty, p.noteRecording() || ! p.sungTake().empty()));
     refresh();
 }
 
@@ -201,6 +207,13 @@ void MainPanel::showNotes (bool show)
     view->setSelected (show ? 1 : 0);
     graph.setVisible (! show);
     notes->setVisible (show);
+    if (const auto large = show && (bool) processor.apvts.state.getProperty (notesLargeProperty, false); large != notesLarge)
+    {
+        notesLarge = large;
+        notes->setLarge (large);
+        resized();
+        repaint();
+    }
     const auto detail = show && notes->hasSelection();
     notes->noteBar().setVisible (detail);
     readout.setVisible (! detail);
@@ -408,12 +421,12 @@ void MainPanel::resized()
     retune.setBounds (margin - 4, heroTop + 86, graphLeft - 2 * margin + 8, 210);
     graph.setBounds (graphLeft, heroTop, graphRight - graphLeft, heroBottom - heroTop);
     autoReport.setAnchor (graph.getBounds());
-    latencyNotice.setAnchor (graph.getBounds().removeFromBottom (54).reduced (8, 0));
+    latencyNotice.setAnchor (graph.getBounds().withBottom (notesLarge ? height - 12 : heroBottom).removeFromBottom (54).reduced (8, 0));
     keyNotice.setAnchor (graph.getBounds().withTrimmedTop (notes != nullptr ? NoteEditor::toolHeight - 6 : 0).removeFromTop (54).reduced (8, 0));
     readout.setBounds (graphRight, heroTop, width - graphRight, heroBottom - heroTop);
     if (notes != nullptr)
     {
-        notes->setBounds (graph.getBounds());
+        notes->setBounds (graph.getBounds().withBottom (notesLarge ? height - 12 : heroBottom));
         notes->noteBar().setBounds (readout.getBounds());
         view->setBounds (graphLeft + 8, heroTop + 5, NoteEditor::switchWidth, NoteEditor::toolHeight - 10);
     }
@@ -449,6 +462,8 @@ void MainPanel::resized()
     sections.clear();
     for (const auto n : perSection)
     {
+        if (notesLarge && n == 2)
+            x += 8.0f;                                      // clear of the notes
         const auto left = x;
         for (int i = 0; i < n; ++i, x += cell)
             knobs[index++]->setBounds (Rectangle<float> (x, (float) top + 28.0f, cell, 98.0f).toNearestInt());
@@ -457,6 +472,15 @@ void MainPanel::resized()
     }
     formant.setBounds (sections[1].withTrimmedLeft (sections[1].getWidth() - 146).expanded (0, 1));
     vibShape.setBounds (sections[2].withTrimmedLeft (66).expanded (0, 1));
+
+    // Large notes take the middle of the window from top to bottom. What stands left and right of it stays where it is: Retune speed, key
+    // and scale, the first knobs and the output.
+    for (auto* c : std::initializer_list<Component*> { &keyboard, &keySources, &voice, &quality, &formant, &vibShape })
+        c->setVisible (! notesLarge);
+    if (midi != nullptr)
+        midi->setVisible (! notesLarge);
+    for (auto* k : knobs)
+        k->setVisible (! notesLarge || k->getRight() <= graphLeft || k->getX() >= graphRight - 8);
 }
 
 void MainPanel::paint (Graphics& g)
@@ -474,8 +498,11 @@ void MainPanel::paint (Graphics& g)
     };
     labelFor (key, "Key", 32);
     labelFor (scale, "Scale", 32);
-    labelFor (voice, "Voice", 44);
-    labelFor (quality, "Quality", 44);
+    if (! notesLarge)
+    {
+        labelFor (voice, "Voice", 44);
+        labelFor (quality, "Quality", 44);
+    }
     if (midi != nullptr)
         labelFor (*midi, "Tune to", 48);
 
@@ -483,10 +510,12 @@ void MainPanel::paint (Graphics& g)
     for (int i = 0; i < sections.size(); ++i)
     {
         const auto& s = sections.getReference (i);
+        if (notesLarge && (i == 1 || i == 2))
+            continue;
         g.setColour (theme().text);
         g.setFont (fonts->medium (14.0f));
         g.drawText (titles[i], s.withTrimmedLeft (5), Justification::centredLeft, false);
-        if (i > 0)
+        if (i > 0 && ! notesLarge)
         {
             g.setColour (theme().line);
             g.fillRect (s.getX() - 10, s.getY() + 2, 1, 122);
