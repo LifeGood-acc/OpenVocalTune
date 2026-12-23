@@ -354,6 +354,43 @@ int main()
         check (diff == 0.0, name, diff, 0.0);
         std::printf ("     %.0f kHz: slowest reset %.3f ms\n", rate / 1000.0, slowest);
     }
+    // 9. steps of the ratio, formants kept: the filter has to come and go with the pitch. Largest third difference around the step
+    // over that of the steady notes on both sides; mean over the place of the step in the cycle of the voice.
+    // With the filter on its fixed grid it was 13.8, 23.5, 3.8, 21.2, 11.5 and 19.0 dB. The last two, the start of a shift, did not gain
+    // on this very dark voice: the limits there only say "no worse". What is heard is some 45 dB below the peak.
+    struct Step { double from, to, limit; };                 // semitones, dB
+    for (const Step c : { Step { 5, 0, 4 }, Step { -5, 0, 9 }, Step { 7, 3, 3 }, Step { -4, 3, 12 }, Step { 0, 5, 13 }, Step { 0, -5, 20 } })
+    {
+        double sum = 0.0, most = -99.0;
+        int count = 0;
+        for (const double hz : { 208.0, 330.0 })
+        {
+            Voice vo (sr, hz, 0.8, false, 21);
+            for (size_t k = 0; k < 10; ++k)
+            {
+                const size_t at = 19200 + k * 53;
+                std::vector<ShiftFrame> fr (vo.x.size());
+                for (size_t i = 0; i < fr.size(); ++i)
+                {
+                    const double x = std::min (1.0, std::max (0.0, (static_cast<double> (i) - static_cast<double> (at)) / 96.0));     // 2 ms
+                    fr[i] = { static_cast<float> (hz), static_cast<float> (std::exp2 ((c.from + (c.to - c.from) * x) / 12.0)), 1.0f };
+                }
+                auto s = makeLiveShifter(); s->prepare (sr, 512, 1); s->setVoiceType (VoiceType::altoTenor); s->setControlLag (446); s->reset();
+                const auto y = render (*s, vo.x, fr, 64);
+                const auto bend = [&y] (size_t a, size_t b)
+                {
+                    double m = 1.0e-9;
+                    for (size_t i = a; i < b; ++i) m = std::max (m, std::abs (static_cast<double> (y[i]) - 3.0 * y[i - 1] + 3.0 * y[i - 2] - y[i - 3]));
+                    return m;
+                };
+                const double db = 20.0 * std::log10 (bend (at - 200, at + 1400) / std::max (bend (at - 3000, at - 300), bend (at + 1500, at + 5000)));
+                sum += db; most = std::max (most, db); ++count;
+            }
+        }
+        char name[96];
+        std::snprintf (name, sizeof name, "step %+.0f to %+.0f st: bend, dB, worst %+.1f, mean", c.from, c.to, most);
+        check (sum / count < c.limit, name, sum / count, c.limit);
+    }
     std::printf ("\n%s (%d failed)\n", failures == 0 ? "PASSED" : "FAILED", failures);
     return failures == 0 ? 0 : 1;
 }

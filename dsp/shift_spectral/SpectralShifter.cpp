@@ -303,7 +303,7 @@ private:
 
     void clearTracking() noexcept
     {
-        shiftPhase = 0.0; trim = 1.0; octave = 1.0; heldHz = 0.0; heldFrames = 0; lastVoiced = false; job = Job{};
+        shiftPhase = 0.0; trim = 1.0; octave = 1.0; heldHz = 0.0; heldFrames = 0; lastVoiced = false; job = Job{}; liftNow = 0.0f;
     }
 
     // Latency changed while running: rebuild the pending output from plain copies so that the new time line starts without a gap.
@@ -508,7 +508,7 @@ private:
 
         if (idle)
         {
-            shiftPhase = 0.0; octave = 1.0; heldFrames = 0;
+            shiftPhase = 0.0; octave = 1.0; heldFrames = 0; liftNow = 0.0f;
             lastVoiced = c.f0Hz > 0.0f; heldHz = c.f0Hz;
             storeTrack (false);
             return;     // plain copy
@@ -548,7 +548,7 @@ private:
 
         if (! voiced)
         {
-            shiftPhase = 0.0; octave = 1.0; trim = 1.0; lastVoiced = false; heldHz = 0.0;
+            shiftPhase = 0.0; octave = 1.0; trim = 1.0; lastVoiced = false; heldHz = 0.0; liftNow = 0.0f;
             storeTrack (false);
             return;
         }
@@ -736,10 +736,11 @@ private:
             }
             minimumPhase();
             const float level = (float) std::sqrt (rf);       // same power with more or fewer harmonics
+            const float lift = loudnessLift (rf);             // for the harmonics only: breath is not raised
             for (int k = 1; k <= maxK; ++k)
             {
                 const double x = k * rf;
-                const float g = level * fastExp (std::clamp (envelopeAt (logE, x) - envelopeAt (logE, k), -9.0f, 4.6f));
+                const float g = level * lift * fastExp (std::clamp (envelopeAt (logE, x) - envelopeAt (logE, k), -9.0f, 4.6f));
                 const float th = usePhase ? envelopeAt (theta, x) - envelopeAt (theta, k) : 0.0f;
                 const float gn = level * fastExp (std::clamp (envelopeAt (logN, x) - envelopeAt (logN, k), -9.0f, 4.6f));
                 gainN[(size_t) k] = gn / g;
@@ -748,6 +749,8 @@ private:
                 gainIm[(size_t) k] = g * u.imag();
             }
         }
+
+        else liftNow = 0.0f;
 
         // lobes of the residual
         std::fill_n (outRe.begin(), M, 0.0f);
@@ -860,6 +863,34 @@ private:
     {
         const double x = (double) b / job.q - maxK;
         return x <= 0.0 ? 1.0 : partition (x);
+    }
+
+    // A high note moved far up has its few harmonics beyond the formants that carried it and gets up to 13 dB softer. That is what a
+    // rigid vocal tract does; a singer makes up for it. So give back the loudness that is lost, never more. Nothing up to
+    // two semitones, all of it from five on.
+    float loudnessLift (double rf) noexcept
+    {
+        const float st = 12.0f * (float) std::log2 (job.ratio), x = std::clamp ((st - 2.0f) / 3.0f, 0.0f, 1.0f);
+        float wanted = 0.0f;
+        if (x > 0.0f && rf > 1.0)
+        {
+            float before = 1.0e-20f, after = 1.0e-20f;
+            const auto loudness = [this] (double k, float amplitude) noexcept            // the ear prefers the highs a little
+            {
+                const auto f = (float) (k * job.hz * (1.0 / 1500.0)), f2 = f * f;
+                return amplitude * amplitude * (1.0f + 1.5f * f2 / (1.0f + f2));
+            };
+            for (int k = 1; k <= job.top && k * job.hz < 6000.0; ++k)
+            {
+                before += loudness (k, fastExp (logE[(size_t) k]));
+                after  += (float) rf * loudness (k * job.ratio, fastExp (envelopeAt (logE, k * rf)));
+            }
+            wanted = x * x * (3.0f - 2.0f * x) * std::clamp (0.5f * fastLog (before / after), 0.0f, 1.4f);
+        }
+        const float step = (float) (1.0 - std::exp (-cfg.hop / (0.010 * fs)));
+        liftNow += step * (wanted - liftNow);
+        if (liftNow < 1.0e-4f) liftNow = 0.0f;
+        return liftNow > 0.0f ? fastExp (liftNow) : 1.0f;
     }
 
     // f0 given an octave too low: every other harmonic is missing and must not be taken for valleys of the envelope.
@@ -1048,6 +1079,7 @@ private:
     double trim = 1.0, octave = 1.0, heldHz = 0.0;
     int heldFrames = 0;
     bool lastVoiced = false;
+    float liftNow = 0.0f;        // see loudnessLift, natural logarithm
     Job job;
 
     std::array<std::vector<float>, kMaxCh> inRing, outRing, xw;

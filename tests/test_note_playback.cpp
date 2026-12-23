@@ -499,7 +499,7 @@ void testClicks()
                 worstPeak = std::max (worstPeak, peak);
             }
         }
-        // In live mode the filter that keeps the formants follows a jump of the shift some 6 ms late, as it does with MIDI targets.
+        // In live mode the filter that keeps the formants cannot see a jump of the shift coming.
         limit ((std::string (modeNames[q]) + ": largest bend, dB").c_str(), worstBend, modes[q] == QualityMode::live ? 12 : 6);
         limit ((std::string (modeNames[q]) + ": largest peak, dB").c_str(), worstPeak, modes[q] == QualityMode::live ? 6 : 3);
     }
@@ -573,7 +573,6 @@ void testHost()
 void testRecording()
 {
     std::printf ("Recording\n");
-    const double limits[] = { 3.0, 3.0, 3.0, 3.0, 5.0 };    // ms; bass: one period is 14 ms
     const std::vector<double> rates = OVT_TEST_SANITIZED ? std::vector<double> { 48000 } : std::vector<double> { 44100, 48000, 96000, 192000 };
     double worst = 0, worstPitch = 0;
     bool   grid = true, complete = true;
@@ -617,12 +616,12 @@ void testRecording()
                 worstPitch = std::max (worstPitch, median (good));
             }
             std::printf (" %s %+.1f (%d)", voiceNames[v], sum / steps, steps);
-            worst = std::max (worst, std::abs (sum / steps) / limits[v]);
+            worst = std::max (worst, std::abs (sum / steps));
             complete = complete && steps >= 36;
         }
         std::printf ("\n");
     }
-    limit ("mean time error of the steps, as a share of what is allowed (3 ms, bass 5 ms)", worst, 1.0);
+    limit ("largest mean time error of the steps of a voice type, ms", worst, 3.0);
     limit ("pitch, whatever Concert A is, cents", worstPitch, 3.0);
     check (grid, "all points on the grid of 5 ms");
     check (complete, "no point missing, none twice, every step seen");

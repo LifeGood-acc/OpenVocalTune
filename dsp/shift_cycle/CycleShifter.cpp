@@ -178,6 +178,7 @@ public:
         trustRise = static_cast<float> (1.0 - std::exp (-1.0 / (0.02 * sr)));
         holdFall = static_cast<float> (std::exp (-1.0 / (0.005 * sr)));
         shareStep = static_cast<float> (1.0 - std::exp (-1.0 / (0.0001 * sr)));
+        headDelay = static_cast<int> (0.0014 * sr);
         gateRise = static_cast<float> (1.0 - std::exp (-1.0 / (0.002 * sr)));
         guardDecay = static_cast<float> (std::exp (-1.0 / (0.1 * sr)));
         prepared = true;
@@ -215,6 +216,11 @@ public:
         curA = 0;
         curB = 1;
         blend = 0;
+        mix.start (hop, false);
+        cycleLen = hop;
+        quick = false;
+        headLag = 0;
+        jobRatio = ratioA = ratioB = 1.0f;
         tailLeft = 0;
         designer.forget();
         jobActive = false;
@@ -686,9 +692,32 @@ private:
                 phases[static_cast<size_t> (ph * per + j)] = static_cast<float> (d) * lowpass[static_cast<size_t> (ph + j * d)];
     }
 
+    static bool apart (float a, float b) noexcept                    { return a > b * kFar || b > a * kFar; }
+    // A filter for a note that was as good as in tune is next to none.
+    static bool shaping (Fir kind, float ratio) noexcept             { return kind == Fir::filter && apart (ratio, 1.0f); }
+
+    // Live only: the pitch follows a step of the ratio at once, so the filter must not wait for its next turn and then take its time.
+    // Far from the ratio it was made for, it is made anew at once and three times as fast, from the envelope known already.
+    // Corrections that move slowly never get here, nor does a voice that was not shifted before: turning the phase from no
+    // filter to a filter takes the usual time, or it is a click itself.
+    void chaseRatio (const ShiftFrame& f) noexcept
+    {
+        if (f.f0Hz <= 0.0f || ! shaping (kindA, ratioA) || ! shaping (kindB, ratioB) || ! designer.hasEnvelope())
+            return;
+        const float wanted = f.ratio / f.formantRatio;
+        const auto far = [wanted] (float made) noexcept { return apart (wanted, made); };
+        const bool designing = hopPos <= cycleLen / 2;       // or fading to the latest one
+        if (! far (designing ? jobRatio : ratioB) || (designing && quick && hopPos > 0))
+            return;
+        hopPos = 0;
+        quick = true;
+        cycleLen = hop / kQuick;
+        mix.finish (cycleLen / 2);                           // the running blend has to end before the new filter comes
+    }
+
     void runDesigner() noexcept
     {
-        const int slot = hop / (2 * FormantDesigner::numSteps);
+        const int slot = cycleLen / (2 * FormantDesigner::numSteps);
         if (hopPos % slot == 0)
         {
             const int k = hopPos / slot;
@@ -704,11 +733,18 @@ private:
                 kindA = kindB;
                 curB = s;
                 kindB = jobActive ? Fir::filter : Fir::unit;
+                ratioA = ratioB;
+                ratioB = jobActive ? jobRatio : 1.0f;
                 blend = 0;
+                mix.start (cycleLen, quick || apart (ratioA, ratioB));
             }
         }
-        if (++hopPos >= hop)
+        if (++hopPos >= cycleLen)
+        {
             hopPos = 0;
+            quick = false;
+            cycleLen = hop;
+        }
     }
     int spare() const noexcept   { return 3 - curA - curB; }
 
@@ -718,6 +754,7 @@ private:
         // the result is fully in force 1.5 hops from now
         const int64_t target = now + hop + hop / 2;
         const ShiftFrame f = control[static_cast<size_t> (std::min (now, target - controlDelay) & (ringSize - 1))];
+        jobRatio = f.ratio / f.formantRatio;
         if (f.f0Hz <= 0.0f)
         {
             designer.forget();
@@ -727,6 +764,19 @@ private:
             return;
         const int size = designer.fftSize();
         const double hint = std::min (maxPeriod, std::max (minPeriod, sr / static_cast<double> (f.f0Hz)));
+        if (quick)
+        {
+            FormantDesigner::Job j;
+            j.periodSamples = static_cast<float> (hint);
+            j.ratio = f.ratio;
+            j.formantRatio = f.formantRatio;
+            j.reuse = true;
+            j.lift = kQuickLift;
+            j.topLift = kQuickTopLift;
+            designer.begin (j, nullptr, nullptr, 0);
+            jobActive = true;
+            return;
+        }
         const int64_t wanted = target - latency;
         const int probe = static_cast<int> (std::min (1.2 * hint, 0.015 * sr));
         const int64_t centre0 = std::min (wanted, now - static_cast<int64_t> (1.5 * hint));
@@ -767,7 +817,16 @@ private:
             lastF0 = f.f0Hz;
             hintPeriod = sr / static_cast<double> (f.f0Hz);
         }
-        double newRate = voiced ? static_cast<double> (f.ratio) : 1.0;
+        // Live, with a filter at work: the head follows a change of the ratio when the next filter can be there as well.
+        if (live)
+        {
+            if (! shaping (kindA, ratioA) && ! shaping (kindB, ratioB))
+                headLag = std::max (0, headLag - 1);
+            else if ((now & 1) == 0)
+                headLag = std::min (headDelay, headLag + 1);
+        }
+        const ShiftFrame& g = control[static_cast<size_t> ((now - controlDelay - headLag) & (ringSize - 1))];
+        double newRate = voiced ? static_cast<double> (g.f0Hz > 0.0f ? g.ratio : f.ratio) : 1.0;
         // Live, transposed down: the filter lets go first, then the head speeds up. The other way round is a burst.
         if (live && ! voiced && rate < 1.0 && gate > 0.05f && ! (kindA == Fir::unit && kindB == Fir::unit))
             newRate = rate;
@@ -777,6 +836,8 @@ private:
             table = Interpolator::tableFor (rate);
         }
         steer (voiced);
+        if (live)
+            chaseRatio (f);
         runDesigner();
 
         // read
@@ -809,7 +870,7 @@ private:
         head.e = std::min (head.e + rate - 1.0, eMax);
 
         // formants
-        const float t = static_cast<float> (blend) / static_cast<float> (hop);
+        const float t = live ? mix.next() : static_cast<float> (blend) / static_cast<float> (hop);
         if (blend < hop)
             ++blend;
         const bool unitA = kindA == Fir::unit, unitB = kindB == Fir::unit;
@@ -931,7 +992,8 @@ private:
         const float fullLimit = 1.5f * fullHold + 1.0e-5f, room = 0.5f * fullHold + 1.0e-5f;
         float fits = 1.0f;                                   // share of the filter that keeps both limits
         if (out > limit && plain < out)
-            fits = 0.5f * limit / out;
+            // A little too much is taken back a little: a bright vowel that touches the limit now and then must not click.
+            fits = (limit / out) * (1.0f - 0.5f * std::min (1.0f, 2.0f * (out / limit - 1.0f)));
         if (full > fullLimit && fullPlain < full)
             fits = std::min (fits, (fullLimit / full) * (fullLimit / full));
         trust += (fits < trust ? shareStep : trustRise) * (fits - trust);
@@ -1013,6 +1075,42 @@ private:
     int hopPos = 0, blend = 0, curA = 0, curB = 1, tailLeft = 0;
     Fir kindA = Fir::unit, kindB = Fir::unit;
     bool jobActive = false;
+    // Share of filter B, 0 to 1. Two filters may differ by half a turn, so a quick change must not have corners.
+    struct Mix
+    {
+        float from = 0.0f, slope = 0.0f, value = 0.0f, last = 0.0f;
+        int   pos = 0, length = 1;
+        bool  smooth = false;
+        void start (int n, bool soft) noexcept   { from = slope = value = last = 0.0f; pos = 0; length = n; smooth = soft; }
+        void finish (int n) noexcept
+        {
+            if (length - pos <= n)
+                return;
+            from = value;
+            slope = std::min ((value - last) * static_cast<float> (n), 3.0f * (1.0f - from));
+            pos = 0;
+            length = n;
+            smooth = true;
+        }
+        float next() noexcept
+        {
+            last = value;
+            const float x = static_cast<float> (pos) / static_cast<float> (length), left = 1.0f - x;
+            value = ! smooth ? x : from + x * left * left * slope + (1.0f - from) * x * x * (3.0f - 2.0f * x);
+            pos = std::min (pos + 1, length);
+            return value;
+        }
+    };
+    // live: length of the running design cycle, and the ratios the newest filters are made for
+    static constexpr float kFar = 1.03f;                     // half a semitone
+    static constexpr int kQuick = 3;
+    // Transposed down, the filter lifts the top by up to 40 dB. That must not meet what was read at the ratio before: the next
+    // regular filter brings it.
+    static constexpr float kQuickLift = 1.6f, kQuickTopLift = 0.5f;
+    int cycleLen = 192, headDelay = 67, headLag = 0;
+    bool quick = false;
+    Mix mix;
+    float jobRatio = 1.0f, ratioA = 1.0f, ratioB = 1.0f;
 };
 } // namespace cycle
 

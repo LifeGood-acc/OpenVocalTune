@@ -366,6 +366,7 @@ public:
     }
 
     bool busy() const noexcept   { return cellCount > 0; }
+    void setForesight (int hopsEarly) noexcept   { foresight = hopsEarly; }
 
     // The detector starts anew: what it knew so far is final.
     template <class F> void flush (F&& emit) noexcept
@@ -386,14 +387,15 @@ private:
     static bool isSure (const Hop& h) noexcept   { return h.midi >= 0.0f && h.confidence >= sure; }
 
     // When the voice leaps, the detector sticks to the old pitch without conviction, or says nothing, until it is sure of the new one.
-    // The leap was where the conviction ended.
+    // The leap was where the conviction ended, or `foresight` hops later: the long window of low voices sees it coming.
     void repairLeap (int waiting) noexcept
     {
         if (hopCount < 3 || ! isSure (hops[0]) || isSure (hops[1])) return;
         int from = 1;
         while (from < hopCount && from <= waiting && ! isSure (hops[static_cast<size_t> (from)])) ++from;
         if (from >= hopCount || from > waiting || std::abs (hops[static_cast<size_t> (from)].midi - hops[0].midi) < leap) return;
-        for (int i = 1; i < from; ++i) hops[static_cast<size_t> (i)].midi = hops[0].midi;
+        const float old = hops[static_cast<size_t> (from)].midi;
+        for (int i = 1; i < from; ++i) hops[static_cast<size_t> (i)].midi = from - i <= foresight ? old : hops[0].midi;
     }
 
     Cell& cell (long long k, std::uint32_t run) noexcept
@@ -453,7 +455,7 @@ private:
     double rate = 48000.0;
     std::array<Cell, 32> cells;         // oldest first
     std::array<Hop, 40>  hops;          // newest first
-    int first = 0, cellCount = 0, hopCount = 0;
+    int first = 0, cellCount = 0, hopCount = 0, foresight = 0;
 };
 
 struct NoteEvent { std::int64_t time = 0; int note = 0; bool on = false; };
@@ -528,9 +530,10 @@ struct Lane
         latency = std::max (0, shifter->latencySamples());
 
         // With high quality the control waits for its audio. The short latencies leave no time for that: the newest control counts, for
-        // the audio that is played next (live) or for the frame in the making, half a latency earlier (low latency). Measured to 1 ms.
+        // the audio that is played next (live; 1.4 ms later when the formant filter has to follow) or for the frame in the making, half
+        // a latency earlier (low latency). Measured to 1 ms.
         const int little = static_cast<int> (0.0005 * rate);
-        reach = q == QualityMode::live ? latency + little : q == QualityMode::lowLatency ? latency / 2 + little : controlLag;
+        reach = q == QualityMode::live ? latency + little - static_cast<int> (0.0014 * rate) : q == QualityMode::lowLatency ? latency / 2 + little : controlLag;
         reach = std::min (reach, controlLag);
     }
 
@@ -1024,6 +1027,7 @@ struct Engine::Impl
         const bool voiced = lane.heard.voiced && lane.heard.hz > 0.0f;
         // What the detector says is somewhat older than it announces. Measured with vibrato and slides on voice-like signals.
         const double older = lane.voice == VoiceType::soprano ? 0.0025 : 0.0015;
+        recorder.setForesight (static_cast<int> (std::lround ((lane.voice == VoiceType::bassInstrument ? 0.004 : lane.voice == VoiceType::lowMale ? 0.002 : 0.0) * rate / std::max (1, hop))));
         recorder.pitch (clock.find (position - lane.detector.lagSamples() - static_cast<int> (older * rate)), voiced ? hzToMidi (lane.heard.hz) : -1.0f, lane.heard.confidence, hop / rate, push());
     }
 

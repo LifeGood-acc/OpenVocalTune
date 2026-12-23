@@ -514,6 +514,44 @@ void robustness()
     }
 }
 
+// A high note moved far up leaves the formants that carried it. Its loudness has to stay, without pumping and without louder breath.
+void loudness()
+{
+    std::printf ("\n== loudness of large upward shifts, formants kept\n");
+    for (auto mode : modes)
+        for (double hz : { 330.0, 523.0, 660.0 })
+        {
+            Voice v; v.breath = 0.003;
+            const auto f0 = track (1.2, FS, [hz] (double t) { return hz * std::exp2 (0.3 / 12 * std::sin (2 * PI * 5.5 * t)); });
+            const auto x = sing (f0, FS, v);
+            const Setup s { mode, VoiceType::soprano, 0, FS };
+            std::printf ("%s %.0f Hz:", modeName (mode), hz);
+            for (double st : { 5.0, 7.0, 12.0 })
+            {
+                int L = 0;
+                const auto y = run ({ x }, makeFrames (f0, [st] (size_t) { return std::exp2 (st / 12); }, [] (size_t) { return 1.0; }), s, 256, &L)[0];
+                double low = 1e9, high = -1e9, ein = 0, eout = 0, pin = 0, pout = 0;
+                for (size_t a = 14400; a + 2400 + (size_t) L < y.size(); a += 960)
+                {
+                    double p = 0, q = 0;
+                    for (size_t i = a; i < a + 960; ++i)
+                    {
+                        const double u = x[i], w = y[i + (size_t) L];
+                        p += u * u; q += w * w; pin = std::max (pin, std::abs (u)); pout = std::max (pout, std::abs (w));
+                    }
+                    ein += p; eout += q;
+                    low = std::min (low, dB (q / p)); high = std::max (high, dB (q / p));
+                }
+                const double level = dB (eout / ein), peak = 2 * dB (pout / pin);
+                std::printf ("  %+.0f st: level %+.1f (%+.1f .. %+.1f), peak %+.1f dB", st, level, low, high, peak);
+                check (std::abs (level) < 4.0, "level after a large shift, dB", level, 4.0);
+                check (high - low < 4.0, "spread of the level over 20 ms pieces, dB", high - low, 4.0);
+                check (peak < 5.0, "peak against the input, dB", peak, 5.0);
+            }
+            std::printf ("\n");
+        }
+}
+
 void latencyAndCpu()
 {
     std::printf ("\n== 7, 8: latency and CPU (stereo 48 kHz, blocks of 64, voice at the lower quarter of the range, +1 st, formants kept)\n");
@@ -584,6 +622,7 @@ int main (int argc, char** argv)
     if (want ('t')) transparency();
     if (want ('a')) artefacts();
     if (want ('r')) robustness();
+    if (want ('h')) loudness();
     if (want ('l')) latencyAndCpu();
     std::printf ("\n%s (%d limit(s) missed)\n", failures ? "FAILED" : "all limits held", failures);
     return failures ? 1 : 0;

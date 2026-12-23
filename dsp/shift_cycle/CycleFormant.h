@@ -39,7 +39,8 @@ public:
     bool hasEnvelope() const noexcept  { return haveEnv; }
     void forget() noexcept             { haveEnv = false; }
 
-    struct Job { float periodSamples = 0; float ratio = 1, formantRatio = 1; float smoothing = 0.15f; bool reuse = false; };
+    // lift, topLift: largest boost below 3 kHz and above 5 kHz, natural logarithm
+    struct Job { float periodSamples = 0; float ratio = 1, formantRatio = 1; float smoothing = 0.15f; bool reuse = false; float lift = 10.0f, topLift = 10.0f; };
 
     // x0 / x1: windowLength contiguous samples (x1 may be null)
     void begin (const Job& j, const float* x0, const float* x1, int windowLength) noexcept
@@ -364,7 +365,8 @@ private:
             const float fb = static_cast<float> (b);
             const float d = at (fb * toSource) - at (fb * toShifted);
             const float lim = reach - 1.5f * std::min (1.0f, std::max (0.0f, (fb * binHz - 5000.0f) / 5000.0f));
-            re[static_cast<size_t> (b)] = gain + std::min (lim, std::max (-8.0f, d));
+            const float most = job.lift + (job.topLift - job.lift) * std::min (1.0f, std::max (0.0f, (fb * binHz - 3000.0f) / 2000.0f));
+            re[static_cast<size_t> (b)] = gain + std::min (std::min (lim, most), std::max (-8.0f, d));
         }
         topLevel = 1.0f;
         if (job.formantRatio > 1.0f)
