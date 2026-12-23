@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 - 2026-12-23, move notes by hand
+
+- **Notes view** in OVT: click **Record**, play the song, and the sung notes appear as blocks on a time line.
+- **Drag notes** to other pitches, in scale steps or in cents; move where a note begins and ends; split and join notes.
+- **As sung** leaves spoken words alone; **Nearest note** and **Automatic** set or take back a change.
+- **Retune and Vibrato per note**, **My edits** on/off for comparing, undo and redo, and a larger view.
+- Your changes are saved in the song. Notes you do not touch sound as before.
+
+Known limits:
+
+- Pitch only: notes cannot be moved in time or changed in length.
+- The song has to be played once with Record on. If you move the audio on the timeline afterwards, record again.
+- Changes are applied only while the song plays. Not in OVT MIDI.
+- Not yet tried in Logic or Ableton Live by us.
+- The downloads are not signed.
+
 ## 1.1.0 - 2026-12-23, first public beta
 
 - **OVT**: real-time pitch correction for a single voice, with key and scale (or your own notes), Retune speed,

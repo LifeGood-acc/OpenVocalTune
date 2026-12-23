@@ -33,7 +33,7 @@ So geht es:
    ruhig, Übergänge sind weich) oder **Hard** (Roboter-Effekt).
    Du kannst jederzeit umschalten.
 
-Fertig. Gefällt dir etwas nicht, drück **Undo** oder dreh an **Retune speed** und **Transition**.
+Fertig. Gefällt dir etwas nicht, drück **Undo** oder dreh an **Retune speed** und **Transition**. Sitzt nur ein Wort schief? Verschiebe es von Hand (Abschnitt 6).
 
 **Tipps für die Aufnahme**
 
@@ -98,7 +98,7 @@ Kommt der Projektordner aus einem Download (ZIP), kann macOS den Doppelklick blo
 `bash ` tippen (mit Leerzeichen), die Datei ins Fenster ziehen und die Eingabetaste drücken.
 
 **Updates:** Logic merkt sich Plug-ins nach ihrer Versionsnummer. Wenn du eine neue Fassung über eine alte installierst,
-gib ihr eine höhere Nummer: `OVT_BUILD_VERSION=1.1.1 bash packaging/build_mac.command` (jeder der drei Teile unter 256).
+gib ihr eine höhere Nummer: `OVT_BUILD_VERSION=1.2.1 bash packaging/build_mac.command` (jeder der drei Teile unter 256).
 
 ### Entfernen (macOS)
 
@@ -151,7 +151,7 @@ MIDI in Live verbinden:
    Ohne Beat: ein Stück singen, den Vorschlag unter **From voice** ansehen und mit **Apply** übernehmen.
 4. **Retune speed** nach Geschmack: links "Robot", rechts "Natural". **Transition** macht die Übergänge zwischen den
    Noten weicher.
-5. Zum Aufnehmen mit Mithören **Quality** auf **Low Latency**, zum Mischen auf **High Quality** (Abschnitt 8).
+5. Zum Aufnehmen mit Mithören **Quality** auf **Low Latency**, zum Mischen auf **High Quality** (Abschnitt 9).
 
 Im Auslieferungszustand steht Scale auf Chromatic: Jeder Halbton ist erlaubt, falsche Töne können also auf dem
 Nachbarton landen. Mit richtiger Tonart wird das Ergebnis deutlich sicherer.
@@ -179,7 +179,7 @@ nichts. Es ist **nicht** dasselbe wie OVT MIDI: MIDI ist zum Vorspielen einzelne
 | Tuning of the beat | Abweichung von der Normstimmung in Cent und als Concert A in Hz |
 | Hold | Ergebnis festhalten, während der Song weiterläuft |
 | Listen again | alles vergessen und neu hören |
-| Vier farbige Quadrate | Farben wählen (Abschnitt 6) |
+| Vier farbige Quadrate | Farben wählen (Abschnitt 7) |
 | Also set Concert A | beim Senden auch die Stimmung mitschicken |
 | Send to all OVT plugins | Tonart an alle offenen OVT-Plug-ins schicken |
 
@@ -265,7 +265,112 @@ drück es mehrmals. Nach einem Klick auf **Recording** oder **Mixing** nimmt es 
 Feld verschwindet nach etwa einer Minute. Hast du inzwischen etwas anderes geändert, ist der Knopf grau; dann gehst du
 mit dem Undo-Pfeil in der oberen Leiste Schritt für Schritt zurück.
 
-## 6. Alle Bedienelemente
+## 6. Töne von Hand verschieben
+
+Ein Wort sitzt schief, ein Ton soll woanders hin, oder eine gesprochene Stelle wird gestimmt, obwohl sie es nicht soll?
+In der Ansicht **Notes** nimmst du einmal auf, was gesungen wurde, siehst es als Blöcke auf einer Zeitleiste und ziehst
+einzelne Blöcke nach oben oder unten. Töne, die du nicht anfasst, klingen genau wie vorher. Es wird kein Ton
+aufgenommen und kein Timing verändert, nur die Tonhöhe.
+
+![Die Ansicht Notes: Blöcke auf einer Zeitleiste, einige von Hand verschoben, rechts die Regler für den ausgewählten Ton](images/notes.png)
+
+### Schnellstart
+
+1. In **OVT** auf **Notes** klicken (Schalter **Live | Notes** oben links über der Grafik).
+2. Auf **Record** klicken.
+3. Den Song in deinem Musikprogramm abspielen, so dass deine Gesangsspur durch OVT läuft. Die Töne erscheinen als
+   Blöcke.
+4. Stoppen. Einen Block nach oben oder unten ziehen.
+5. Nochmal abspielen und anhören.
+
+**Record** bleibt an, bis du es wieder anklickst: Es nimmt immer auf, wenn der Song läuft. Änderst du bei gestopptem
+Song einen Ton, schaltet es sich selbst aus.
+
+### Was die Blöcke bedeuten
+
+| Block | Bedeutung |
+|---|---|
+| ruhig, schlicht | das Plug-in wählt den Ton nach **Key** und **Scale** |
+| Akzentfarbe (rot bei Chrome) mit Markierung in der Ecke | von Hand gesetzt |
+| hohl mit gestrichelter Linie, "as sung" | so gelassen, wie du gesungen hast |
+| heller Rahmen drumherum | ausgewählt |
+| nur ein Umriss | von Hand gesetzt, aber **My edits** ist aus |
+
+Der Tonname steht im Block oder daneben, mit Cent, wenn er zwischen zwei Tönen liegt ("Bb +20"). Die dünne graue Linie
+zeigt, was du gesungen hast. Bei geänderten und ausgewählten Tönen zeigt eine zweite Linie ungefähr, wie es klingen wird.
+Der Streifen unten zeigt die ganze Aufnahme; geänderte Töne fallen dort auf.
+
+### Alle Bedienschritte
+
+| Du willst | Maus | Tasten |
+|---|---|---|
+| einen Ton auswählen | anklicken | Links / Rechts (vorheriger / nächster), Pos1 / Ende |
+| mehrere auswählen | Shift- oder Cmd/Strg-Klick; auf leerer Fläche einen Rahmen ziehen | Shift + Links / Rechts; Cmd/Strg + A für alle |
+| auf einen anderen Ton der Skala schieben | Block nach oben oder unten ziehen | Oben / Unten |
+| um Cent schieben | beim Ziehen Shift halten | Shift + Oben / Unten (10 Cent) |
+| Anfang oder Ende eines Tons verschieben | linke oder rechte Kante ziehen | |
+| einen Ton zerschneiden | **Split**, dann an der Schnittstelle klicken; oder Rechtsklick, **Split here** | nach **Split**: Return schneidet den ausgewählten Ton |
+| Nachbartöne verbinden | auswählen, **Join** (bei einem Ton: mit dem nächsten) | |
+| genau auf den nächsten Ton legen | **Nearest note** | |
+| lassen wie gesungen | **As sung** | |
+| zurück auf automatisch | Doppelklick oder **Automatic** | Entf oder Rücktaste |
+| Ziehen, Schneiden oder Auswahl abbrechen | | Esc |
+| rückgängig / wiederholen | Pfeile in der oberen Leiste | Cmd/Strg + Z; Cmd/Strg + Shift + Z oder Cmd/Strg + Y |
+| in der Zeit scrollen | Mausrad, Trackpad oder der Streifen unten | |
+| nach oben und unten scrollen | auf den Tonnamen ziehen; Mausrad darüber oder mit Alt | |
+| in der Zeit zoomen | **-** / **+**, Cmd/Strg + Mausrad oder mit zwei Fingern | |
+| die ganze Aufnahme sehen | **Zoom to fit** (Symbol) | |
+| dem Song folgen | **Follow the song** (Symbol); Scrollen bei laufendem Song schaltet es aus | |
+
+Ein Rechtsklick auf einen Ton öffnet ein Menü mit den meisten dieser Punkte. **Clear** löscht Aufnahme und alle Töne
+(es fragt vorher, und Rückgängig holt sie zurück). Leertaste und andere Tasten gehen weiter an dein Musikprogramm.
+
+### Retune und Vibrato für einzelne Töne
+
+Sind ein oder mehrere Töne ausgewählt, zeigt das Feld rechts zwei Schieber:
+
+- **Retune** (0 bis 400 ms): wie fest diese Töne auf ihre Höhe gezogen werden. Links Roboter, rechts natürlich.
+- **Vibrato** (-100 bis +100 %): beruhigt (links) oder übertreibt (rechts) das Vibrato in diesen Tönen, zusätzlich zum
+  Regler **Natural**.
+
+Beide stehen anfangs auf "as main knob" (wie der Hauptregler). Doppelklick oder das kleine **x** setzt einen Schieber
+zurück. **Retune** gibt es nicht für "as sung"-Töne.
+
+### My edits, große Ansicht
+
+- **My edits** aus: Du hörst alles wie in Live. Deine Änderungen bleiben erhalten. Gut zum Vergleichen.
+- Das Pfeile-Symbol rechts in der Werkzeugzeile (**Larger notes**) gibt den Tönen mehr Platz; Klaviatur und die meisten
+  Regler sind ausgeblendet, bis du erneut darauf klickst (**Smaller notes**).
+
+### Nochmal aufnehmen
+
+Nimmst du dieselbe Stelle noch einmal auf (etwa nach einem neuen Take), werden die Töne in diesem Bereich ersetzt. Eine
+Änderung von dir wandert auf den neuen Ton, der den alten am meisten abdeckt. Prüfe solche Stellen nach Gehör.
+
+### Wo deine Änderungen liegen
+
+Aufnahme und Töne werden **in deinem Song** gespeichert, nicht in Presets. Sie sind für **A** und **B** gleich, und ein
+Preset-Wechsel lässt sie in Ruhe. Speichere dein Projekt wie gewohnt.
+
+### Tipps für Rap
+
+- Zoome hinein, bevor du schnelle Zeilen bearbeitest.
+- Ein langes Wort oder ein Slide ist oft nur ein Block: mit **Split** teilen und nur den schiefen Teil verschieben.
+- Gesprochene Wörter auswählen und auf **As sung** klicken.
+- Verschiebe nur, was dich stört. Sehr große Sprünge klingen weniger natürlich.
+
+### Grenzen
+
+- Nur Tonhöhe: Du kannst Töne weder in der Zeit verschieben noch ihre Länge ändern.
+- Der Song muss einmal bei eingeschaltetem **Record** gelaufen sein, und dein Musikprogramm muss dem Plug-in sagen, wo
+  der Song gerade ist.
+- Verschiebst du die Audiodatei danach auf der Zeitleiste (oder änderst das Tempo, so dass sie woanders landet), nimm neu
+  auf.
+- Deine Änderungen wirken nur, während der Song läuft, nicht bei Stopp oder Bypass.
+- Nicht in **OVT MIDI**.
+- Bis zu 20 Minuten Gesang können aufgenommen werden.
+
+## 7. Alle Bedienelemente
 
 **Bedienung der Regler:** ziehen (hoch/rechts = mehr), mit Umschalttaste fein, Mausrad, Doppelklick = Standardwert,
 Rechtsklick für "Reset to default", "Type a value" und das Menü deines Musikprogramms (z. B. Automation).
@@ -303,6 +408,7 @@ Eigene Presets liegen auf dem Mac in `~/Library/Audio/Presets/Open Vocal Tune/OV
 
 | Element | Funktion |
 |---|---|
+| Live / Notes | zwischen Live-Ansicht und Tönen von Hand umschalten (Abschnitt 6; nicht in OVT MIDI) |
 | Auto, darunter Natural / Modern / Hard | automatisch einstellen und Stil wählen (Abschnitt 5) |
 | Retune speed (0 bis 400 ms) | wie fest die gehaltene Note auf dem Ton gehalten wird. 0 = sofort (Roboter-Effekt, aber nur, wenn **Transition** auch auf 0 steht), 20 bis 50 ms klingt straff, höher bleibt natürlicher |
 | Tonhöhen-Grafik | breite Linie: gesungen (breiter = lauter); schmale Linie: korrigiert; Blöcke: Zieltöne |
@@ -319,7 +425,7 @@ Eigene Presets liegen auf dem Mac in `~/Library/Audio/Presets/Open Vocal Tune/OV
 | From beat | Tonart von OVT Key; **Use** übernimmt sie, "In use" heißt: schon eingestellt |
 | Key link | gesendete Tonart sofort übernehmen (Abschnitt 4) |
 | Voice | Stimmlage; verhindert Oktavfehler der Erkennung |
-| Quality | Low Latency (Aufnehmen), High Quality (Mischen) oder Live (kürzeste Verzögerung); die Verzögerung in ms steht daneben (Abschnitt 8) |
+| Quality | Low Latency (Aufnehmen), High Quality (Mischen) oder Live (kürzeste Verzögerung); die Verzögerung in ms steht daneben (Abschnitt 9) |
 | Tune to (nur MIDI-Variante) | Scale = Tonleiter; MIDI = nur die gehaltenen MIDI-Noten, in genau ihrer Oktave. Standard ist MIDI |
 
 ### Correction
@@ -379,7 +485,7 @@ Alle Werks-Presets, auch Init, lassen Tonart, Skala, eigene Töne, Concert A und
 **Low Latency Start** ersetzt die Klangeinstellungen. Willst du nach Auto nur die Verzögerung verkürzen, stell **Quality**
 auf **Low Latency** oder klick im Ergebnisfeld von Auto auf **Recording**.
 
-## 7. Rezepte
+## 8. Rezepte
 
 Ausgangspunkte, keine Gesetze. Immer zuerst Voice, Key und Scale einstellen.
 
@@ -446,7 +552,7 @@ Sprünge deutlicher. *Robot Classic* nimmt zusätzlich das Vibrato weg und läss
    Stimme zusammen klingen hohl (Kammfilter), in jedem Quality-Modus.
 6. Siehe unten zu Logics Low-Latency-Modus.
 
-## 8. Latenz
+## 9. Latenz
 
 Die Verzögerung hängt von Voice und Quality ab. Der genaue Wert steht im Plug-in bei **Quality**. Ungefähr, bei
 48 kHz (OVT Key verzögert nicht):
@@ -479,7 +585,7 @@ Dazu kommen Puffer und Wandler deines Audio-Interfaces. Beim Abspielen gleicht d
 - **Live:** Die Option "Reduced Latency When Monitoring" kann mitgehörte Spuren gegenüber dem Rest verschoben
   erscheinen lassen.
 
-## 9. Problemlösung
+## 10. Problemlösung
 
 **Auto bleibt bei "waiting for your voice".**
 Wiedergabe starten oder ins Mikrofon singen, und prüfen, ob die Stimme auf dieser Spur ankommt. Singst du live, muss die
@@ -514,6 +620,16 @@ Siehe Installieren: "Dennoch öffnen" bzw. `xattr`.
 Bypass aus? Mix und Amount auf 100 %? Steht **Scale** noch auf **Chromatic**? Stimmt die Skala? Retune speed nicht zu langsam? Logic-Low-Latency-Modus aus?
 In der MIDI-Variante bei "MIDI": Ohne gehaltene Note gibt es kein Ziel.
 
+**In der Ansicht Notes erscheinen keine Töne.**
+Leuchtet **Record** und läuft der Song wirklich? Spielt deine Gesangsspur (die mit OVT) an der Stelle etwas? "No notes
+found": eine Stelle aufnehmen, an der jemand singt, mit der passenden **Voice**. "Notes need the position in the song":
+Dein Musikprogramm sagt Plug-ins nicht, wo der Song ist, dort gehen Töne von Hand nicht.
+
+**Ich höre meine Änderungen nicht.**
+Song abspielen (bei Stopp wirken sie nicht). **My edits** an, **Bypass** aus, **Mix** auf 100 %. Hast du die Audiodatei
+auf der Zeitleiste verschoben oder das Tempo geändert? Dann neu aufnehmen. In Logic den Low-Latency-Modus prüfen
+(Abschnitt 9). Wirkt das Timing verschoben: stoppen und neu starten.
+
 **OVT MIDI reagiert nicht auf Noten.**
 Prüfen, ob "Tune to" auf MIDI steht, und das Routing aus Abschnitt 2 prüfen.
 
@@ -530,7 +646,7 @@ Wiedergabe stoppen und neu starten.
 **Build-Fehler.**
 Das Protokoll liegt in `build-mac/build.log`, die Prüfprotokolle in `build-mac/auval-*.log`.
 
-## 10. Für Entwickler: weitergeben und CI
+## 11. Für Entwickler: weitergeben und CI
 
 - Installationspaket: `bash packaging/make_pkg.sh` (nach dem Bauen). Es verlangt mindestens die macOS-Version, für die
   gebaut wurde. Mit Apple-Developer-Konto signieren und notarisieren über `OVT_APP_SIGN_ID`, `OVT_INSTALLER_SIGN_ID` und

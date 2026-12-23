@@ -26,7 +26,7 @@ endif()
 # Windows: C++ runtime inside the plugins, so that nobody has to install the Visual C++ package first.
 set (CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-project (OVT VERSION 1.1.0 LANGUAGES C CXX)
+project (OVT VERSION 1.2.0 LANGUAGES C CXX)
 
 if (APPLE)
     enable_language (OBJC OBJCXX)

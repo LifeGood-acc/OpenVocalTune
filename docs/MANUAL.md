@@ -26,7 +26,7 @@ You have a beat and want to sing or rap over it.
 5. **Pick a style.** **Natural** (you hardly hear it), **Modern** (tight and audibly tuned, long notes stand still,
    transitions are soft) or **Hard** (robot effect). You can switch at any time.
 
-Done. If something is not to your liking, press **Undo** or turn **Retune speed** and **Transition**.
+Done. If something is not to your liking, press **Undo** or turn **Retune speed** and **Transition**. One single word still wrong? Move it by hand (section 6).
 
 **Recording tips**
 
@@ -90,7 +90,7 @@ If the project folder came from a download (ZIP), macOS may block the double-cli
 the "Terminal" program, drag the file into the window and press Return.
 
 **Updates:** Logic remembers plug-ins by their version number. If you install a new build over an old one, give it a
-higher number: `OVT_BUILD_VERSION=1.1.1 bash packaging/build_mac.command` (each of the three parts below 256).
+higher number: `OVT_BUILD_VERSION=1.2.1 bash packaging/build_mac.command` (each of the three parts below 256).
 
 ### Uninstall (macOS)
 
@@ -142,7 +142,7 @@ Connecting MIDI in Live:
 3. Set **Key** and **Scale** of the song. If you do not know them, use OVT Key on the beat (section 4).
    Without a beat: sing a bit, look at the suggestion under **From voice** and take it with **Apply**.
 4. Set **Retune speed** to taste: left "Robot", right "Natural". **Transition** makes the steps between notes softer.
-5. To record while monitoring, set **Quality** to **Low Latency**; for mixing, **High Quality** (section 8).
+5. To record while monitoring, set **Quality** to **Low Latency**; for mixing, **High Quality** (section 9).
 
 As delivered, Scale is set to Chromatic: every semitone is allowed, so a wrong note can end up on its neighbour. With the
 right key the result is much more reliable.
@@ -170,7 +170,7 @@ OVT Key listens to the beat and tells you its key and tuning. It does not change
 | Tuning of the beat | offset from standard tuning in cents and as Concert A in Hz |
 | Hold | keep the result while the song goes on |
 | Listen again | forget everything and listen anew |
-| four coloured squares | choose the colours (section 6) |
+| four coloured squares | choose the colours (section 7) |
 | Also set Concert A | send the tuning along with the key |
 | Send to all OVT plugins | send the key to all open OVT plug-ins |
 
@@ -255,7 +255,108 @@ it several times. After a click on **Recording** or **Mixing** it takes that bac
 after about a minute. If you have changed something else in the meantime, the button is greyed out; then go back step by
 step with the undo arrow in the top bar.
 
-## 6. All controls
+## 6. Move notes by hand
+
+One word sits wrong, one note should go somewhere else, or a spoken part gets tuned although it should not? In the
+**Notes** view you record what was sung once, see it as blocks on a time line and drag single blocks up or down. Notes
+you do not touch sound exactly as before. No sound is recorded and no timing is changed, only the pitch.
+
+![The Notes view: blocks on a time line, some moved by hand, with the controls for the selected note on the right](images/notes.png)
+
+### Quick start
+
+1. In **OVT**, click **Notes** (the **Live | Notes** switch at the top left of the graph).
+2. Click **Record**.
+3. Play the song in your music program, with your vocal track playing through OVT. The notes appear as blocks.
+4. Stop. Drag a block up or down.
+5. Play again and listen.
+
+**Record** stays on until you click it again: it records whenever the song plays. If you change a note while the song is
+stopped, it switches itself off.
+
+### What the blocks mean
+
+| Block | Meaning |
+|---|---|
+| calm, plain | the plug-in chooses the note from **Key** and **Scale** |
+| accent colour (red in Chrome) with a mark in the corner | set by hand |
+| hollow with a broken line, "as sung" | left as you sang it |
+| light ring around it | selected |
+| only an outline | set by hand, but **My edits** is off |
+
+The note name is written in or next to the block, with cents if it sits between two notes ("Bb +20"). The thin grey line
+is what you sang. On changed and selected notes, a second line shows roughly how it will come out. The strip at the
+bottom shows the whole recording; changed notes stand out there.
+
+### All operations
+
+| You want to | Mouse | Keys |
+|---|---|---|
+| select a note | click it | Left / Right (previous / next), Home / End |
+| select several | Shift- or Cmd/Ctrl-click; drag a frame on empty space | Shift + Left / Right; Cmd/Ctrl + A for all |
+| move to another note of the scale | drag the block up or down | Up / Down |
+| move by cents | hold Shift while dragging | Shift + Up / Down (10 cents) |
+| move where a note begins or ends | drag its left or right edge | |
+| cut a note in two | **Split**, then click the cut point; or right-click, **Split here** | after **Split**: Return cuts the selected note |
+| join neighbouring notes | select them, **Join** (one note: with the next one) | |
+| put exactly on the nearest note | **Nearest note** | |
+| leave as sung | **As sung** | |
+| back to automatic | double-click, or **Automatic** | Delete or Backspace |
+| cancel a drag, split or selection | | Esc |
+| undo / redo | arrows in the top bar | Cmd/Ctrl + Z; Cmd/Ctrl + Shift + Z or Cmd/Ctrl + Y |
+| scroll in time | mouse wheel, trackpad, or the strip at the bottom | |
+| scroll up and down | drag on the note names; wheel over them or with Alt | |
+| zoom in time | **-** / **+**, Cmd/Ctrl + wheel, or pinch | |
+| see the whole recording | **Zoom to fit** (icon) | |
+| follow the song | **Follow the song** (icon); scrolling while the song plays turns it off | |
+
+A right-click on a note opens a menu with most of these. **Clear** deletes the recording and all notes (it asks first,
+and undo brings them back). The space bar and other keys still go to your music program.
+
+### Retune and Vibrato for single notes
+
+With one or more notes selected, the panel on the right shows two sliders:
+
+- **Retune** (0 to 400 ms): how firmly these notes are pulled onto their pitch. Left is robot, right natural.
+- **Vibrato** (-100 to +100 %): calms (left) or exaggerates (right) the vibrato in these notes, on top of the
+  **Natural** knob.
+
+Both start "as main knob". Double-click or the small **x** takes a slider back. **Retune** is not available for
+"as sung" notes.
+
+### My edits, larger view
+
+- **My edits** off: you hear everything as in Live. Your changes are kept. Good for comparing.
+- The arrows icon at the right end of the tool row (**Larger notes**) gives the notes more room; the keyboard and most
+  knobs are hidden until you click it again (**Smaller notes**).
+
+### Record again
+
+Record the same part again (for example after a new take): the notes in that range are replaced. A change you made moves
+to the new note that covers most of the old one. Check such places by ear.
+
+### Where your changes are stored
+
+The recording and the notes are saved **in your song**, not in presets. They are the same for **A** and **B**, and
+switching presets leaves them alone. Save the project as usual.
+
+### Tips for rap
+
+- Zoom in before you edit fast lines.
+- A long word or a slide often is one block: **Split** it and move only the part that sits wrong.
+- Select spoken words and click **As sung**.
+- Move only what bothers you. Very big jumps sound less natural.
+
+### Limits
+
+- Pitch only: you cannot move notes in time or change their length.
+- The song must have played once with **Record** on, and your music program has to tell the plug-in where the song is.
+- If you move the audio on the timeline afterwards (or change the tempo so that it lands elsewhere), record again.
+- Your changes are applied only while the song plays, not while it is stopped or bypassed.
+- Not available in **OVT MIDI**.
+- Up to 20 minutes of singing can be recorded.
+
+## 7. All controls
 
 **Using the knobs:** drag (up/right = more), hold Shift for fine steps, mouse wheel, double-click = default, right-click
 for "Reset to default", "Type a value" and your music program's menu (for example automation).
@@ -293,6 +394,7 @@ Your own presets are on the Mac in `~/Library/Audio/Presets/Open Vocal Tune/OVT`
 
 | Element | What it does |
 |---|---|
+| Live / Notes | switch between the live view and editing notes by hand (section 6; not in OVT MIDI) |
 | Auto, with Natural / Modern / Hard below | set up automatically and choose the style (section 5) |
 | Retune speed (0 to 400 ms) | how firmly the held note is kept on pitch. 0 = at once (robot effect, but only if **Transition** is 0 as well), 20 to 50 ms sounds tight, higher stays more natural |
 | pitch graph | wide line: sung (wider = louder); thin line: corrected; blocks: target notes |
@@ -309,7 +411,7 @@ Your own presets are on the Mac in `~/Library/Audio/Presets/Open Vocal Tune/OVT`
 | From beat | key from OVT Key; **Use** takes it, "In use" means it is already set |
 | Key link | take a sent key at once (section 4) |
 | Voice | voice type; prevents octave errors in the detection |
-| Quality | Low Latency (recording), High Quality (mixing) or Live (shortest delay); the delay in ms is shown next to it (section 8) |
+| Quality | Low Latency (recording), High Quality (mixing) or Live (shortest delay); the delay in ms is shown next to it (section 9) |
 | Tune to (MIDI variant only) | Scale = the scale; MIDI = only the held MIDI notes, in exactly their octave. MIDI is the default |
 
 ### Correction
@@ -369,7 +471,7 @@ No factory preset, Init included, changes key, scale, your own notes, Concert A 
 **Low Latency Start** replaces the sound settings. If you only want a shorter delay after Auto, set **Quality** to
 **Low Latency** or click **Recording** in the result box of Auto.
 
-## 7. Recipes
+## 8. Recipes
 
 Starting points, not laws. Always set Voice, Key and Scale first.
 
@@ -437,7 +539,7 @@ the jumps more obvious. *Robot Classic* also removes the vibrato and lets the fo
    together sound hollow (comb filtering) in every quality mode.
 6. See below about Logic's Low Latency mode.
 
-## 8. Latency
+## 9. Latency
 
 The delay depends on Voice and Quality. The exact value is shown in the plug-in at **Quality**. Roughly, at 48 kHz
 (OVT Key adds none):
@@ -469,7 +571,7 @@ On top come the buffers and converters of your audio interface. During playback 
   OVT.
 - **Live:** the option "Reduced Latency When Monitoring" can make monitored tracks appear shifted against the rest.
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 **Auto stays at "waiting for your voice".**
 Start playback or sing into the microphone, and check that the voice arrives on this track. If you sing live, the vocal
@@ -504,6 +606,16 @@ See Install: "Open Anyway" or `xattr`.
 Bypass off? Mix and Amount at 100 %? Is **Scale** still on **Chromatic**? Is the scale right? Retune speed not too slow?
 Logic Low Latency mode off? In the MIDI variant set to "MIDI": without a held note there is no target.
 
+**No notes appear in the Notes view.**
+Is **Record** lit and is the song actually playing? Is your vocal track (the one with OVT) playing something in that
+part? "No notes found": record a part where somebody sings, with the right **Voice**. "Notes need the position in the
+song": your music program does not tell plug-ins where the song is, so notes cannot be used there.
+
+**I cannot hear my edits.**
+Play the song (edits do not work while stopped). **My edits** on, **Bypass** off, **Mix** at 100 %. Did you move the
+audio on the timeline or change the tempo? Then record again. In Logic, check the Low Latency mode (section 9). If the
+timing seems off, stop and start playback.
+
 **OVT MIDI does not react to notes.**
 Check that "Tune to" is set to MIDI, and check the routing in section 2.
 
@@ -520,7 +632,7 @@ Stop playback and start it again.
 **Build errors (macOS).**
 The log is in `build-mac/build.log`, the validation logs in `build-mac/auval-*.log`.
 
-## 10. For developers: passing it on and CI
+## 11. For developers: passing it on and CI
 
 - Installer package: `bash packaging/make_pkg.sh` (after building). It requires at least the macOS version the build was
   made for. With an Apple Developer account, sign and notarise through `OVT_APP_SIGN_ID`, `OVT_INSTALLER_SIGN_ID` and

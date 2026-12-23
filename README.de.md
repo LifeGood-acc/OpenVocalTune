@@ -48,10 +48,17 @@ Problemlösung.
 - **Aufnehmen oder mischen:** drei Qualitätsstufen (Live, Low Latency, High Quality). Das Plug-in zeigt seine
   Verzögerung an.
 - **Die Melodie selbst spielen** mit OVT MIDI.
+- **Einzelne Töne von Hand verschieben:** einmal aufnehmen, dann ein schiefes Wort dorthin ziehen, wo es hingehört.
 - **Vergleichen und behalten:** Werks-Presets (mit Gruppe Rap), eigene Presets, A/B, Undo und Redo.
 - **Aussehen wählen:** Chrome, Neon, Cobalt oder Carbon.
 
 Die Oberfläche der Plug-ins ist englisch.
+
+**Töne von Hand verschieben:** auf **Notes** umschalten, **Record** klicken, den Song abspielen, stoppen und ziehen. Du
+kannst Töne auch teilen und verbinden, gesprochene Wörter lassen wie gesungen und Retune und Vibrato pro Ton einstellen.
+Geändert wird nur die Tonhöhe, nicht das Timing ([Handbuch](docs/MANUAL.de.md#6-töne-von-hand-verschieben)).
+
+![Die Ansicht Notes: gesungene Töne als Blöcke auf einer Zeitleiste, einige von Hand verschoben](docs/images/notes.png)
 
 ![Auto hört der Stimme zu, mit Fortschrittsanzeige im Knopf und Cancel-Knopf](docs/images/auto-listening.png)
 
@@ -73,6 +80,7 @@ Die Oberfläche der Plug-ins ist englisch.
   in Logic oder Ableton Live ausprobiert**.
 - OVT Key trifft die Tonart bei etwa zwei von drei Hip-Hop-Songs. Prüf sie mit den Ohren und probier die anderen
   Vorschläge.
+- Töne von Hand: nur Tonhöhe; der Song muss einmal gelaufen sein; nicht in OVT MIDI.
 - Bei sehr schnellen Zeilen können Töne verschmieren, wenn Transition lang eingestellt ist.
 - Die Qualitätsstufe Live klingt bei weiten Tonhöhenverschiebungen schwächer als die anderen beiden.
 - Gedacht für eine **trockene, einzelne Stimme** (oder ein einstimmiges Instrument). Akkorde oder mehrere Stimmen

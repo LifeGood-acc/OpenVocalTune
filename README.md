@@ -43,10 +43,17 @@ Windows. The full [manual](docs/MANUAL.md) covers installing, every control and 
 - **Shape the voice:** transpose, detune, throat and formants, natural and added vibrato.
 - **Record or mix:** three quality modes (Live, Low Latency, High Quality). The plug-in shows its delay.
 - **Play the melody yourself** with OVT MIDI.
+- **Move single notes by hand:** record once, then drag a wrong word or note where it belongs.
 - **Compare and keep:** factory presets (with a Rap group), your own presets, A/B, undo and redo.
 - **Choose a look:** Chrome, Neon, Cobalt or Carbon.
 
 The plug-in interface is in English.
+
+**Move notes by hand:** switch to **Notes**, click **Record**, play the song, stop and drag. You can also split and join
+notes, leave spoken words as sung and set Retune and Vibrato per note. It changes pitch only, not timing
+([manual](docs/MANUAL.md#6-move-notes-by-hand)).
+
+![The Notes view: sung notes as blocks on a time line, some of them moved by hand](docs/images/notes.png)
 
 ![Auto listening to the voice, with a progress display on the button and a Cancel button](docs/images/auto-listening.png)
 
@@ -67,6 +74,7 @@ The plug-in interface is in English.
 - This is a first beta. It is tested automatically on macOS, Windows and Linux, but we have **not yet tried it in Logic
   or Ableton Live**.
 - OVT Key gets the key right in about two of three hip-hop songs. Check it by ear and try the other suggestions.
+- Notes by hand: pitch only; the song has to be played once; not in OVT MIDI.
 - In very fast lines, notes can smear when Transition is set long.
 - The Live quality mode sounds weaker than the other two when the pitch is shifted a long way.
 - It is for a **dry, single voice** (or a one-note instrument). It cannot correct chords or several voices at once.
