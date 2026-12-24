@@ -92,7 +92,7 @@ jobs:
           for sanitize in address,undefined thread; do
             cmake -S dsp -B "build-san-$sanitize" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOVT_BUILD_TESTS=ON -DOVT_SANITIZE="$sanitize"
             cmake --build "build-san-$sanitize" --parallel 4
-            ctest --test-dir "build-san-$sanitize" --output-on-failure --no-tests=error
+            ctest --test-dir "build-san-$sanitize" --parallel 4 --output-on-failure --no-tests=error
           done
 
   macos:
