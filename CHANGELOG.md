@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 - 2026-12-23, move notes by hand
+## 1.2.0 - 2026-12-24, move notes by hand
 
 - **Notes view** in OVT: switch from **Graph** to **Notes**, click **Record notes**, play the song, and the sung notes
   appear as blocks on a time line.
@@ -16,6 +16,7 @@ Known limits:
 - Pitch only: notes cannot be moved in time or changed in length.
 - The song has to be played once with Record notes on; no sound is recorded, up to 20 minutes of singing.
 - Changes are applied only while the song plays. Not in OVT MIDI.
+- A moved vocal is noticed after a few seconds of singing; very short parts can go unnoticed.
 - Not yet tried in Logic or Ableton Live by us.
 - The downloads are not signed.
 

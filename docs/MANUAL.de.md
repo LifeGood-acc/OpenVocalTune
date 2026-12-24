@@ -285,7 +285,8 @@ aufgenommen und kein Timing verändert, nur die Tonhöhe.
 
 **Record notes** nimmt keinen Ton auf, nur die Töne. Es gilt für **einen Durchlauf** und schaltet sich dann selbst aus:
 wenn der Song stoppt (sobald etwas gesungen wurde), wenn ein Loop von vorn beginnt und sobald du einen Ton änderst,
-rückgängig machst oder **Clear** drückst. Ein Durchlauf, in dem niemand singt, ändert nichts.
+rückgängig machst oder **Clear** drückst. Ein Durchlauf, in dem niemand singt, ändert nichts. Pausen zwischen den Zeilen
+beenden ihn nicht.
 
 **Tipp:** Nimm zuerst deine Stimme in deinem Musikprogramm auf. Spiel sie dann mit eingeschaltetem **Record notes** ab.
 Nimm die Töne nicht auf, während die Stimme selbst aufgenommen wird.
@@ -364,6 +365,15 @@ deshalb pausieren deine Änderungen.) Dann:
   klare Verschiebung findet. Du kannst das rückgängig machen.
 - **Use anyway** wendet deine Änderungen an, obwohl anders gesungen wird.
 - Oder die Töne mit **Record notes** neu aufnehmen.
+
+Es dauert ein paar Sekunden Gesang, bis OVT das merkt, und sehr kurze Stellen können unbemerkt bleiben. Deshalb:
+
+- Hast du den Gesang verschoben, klick auf **Move notes to fit**, bevor du neu aufnimmst. Sonst landen deine Änderungen auf
+  den Wörtern, die jetzt dort sind.
+- Spiel vor dem Exportieren die geänderte Stelle ein paar Sekunden ab und schau, ob keine Meldung erscheint. Pausieren die
+  Änderungen in dem Moment, fehlen sie auch im Export.
+- Hast du einen Teil kopiert, zum Beispiel die Hook, und spielst nur die Kopie, kann OVT sie für verschobenen Gesang halten.
+  Nimm dann auch die Töne der Kopie auf, statt sie zu verschieben.
 
 ### Wo deine Änderungen liegen
 

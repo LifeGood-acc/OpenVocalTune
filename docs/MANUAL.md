@@ -273,7 +273,7 @@ you do not touch sound exactly as before. No sound is recorded and no timing is 
 
 **Record notes** records no sound, only the notes. It covers **one pass** and then switches itself off: when the song
 stops (once something was sung), when a loop comes round, and as soon as you change a note, undo or press **Clear**. A
-pass in which nobody sings changes nothing.
+pass in which nobody sings changes nothing. Pauses between the lines do not end it.
 
 **Tip:** record your voice in your music program first. Then play it back with **Record notes** on. Do not record the
 notes while the voice itself is being recorded.
@@ -351,6 +351,15 @@ so your edits are paused." appears. Then:
   shift. You can undo it.
 - **Use anyway** applies your edits although the singing is different.
 - Or record the notes again with **Record notes**.
+
+It takes a few seconds of singing until OVT notices, and very short parts can go unnoticed. So:
+
+- If you moved the vocal, use **Move notes to fit** before you record again. Otherwise your edits go to the words that are
+  there now.
+- Before you export, play the edited part for a few seconds and check that no message shows. An export keeps edits paused if
+  they are paused at that moment.
+- If you copied a part, for example the hook, and play only the copy, OVT can take it for a moved vocal. Record the notes of
+  the copy as well instead of moving them.
 
 ### Where your changes are stored
 
