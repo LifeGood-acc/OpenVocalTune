@@ -2266,6 +2266,221 @@ void testNotesFit()
     p.setPlayHead (nullptr);
 }
 
+// Logic stops calling the plug-in while a track is silent, and never says whether the song goes on meanwhile.
+void testNoteGaps()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    const double sr = 48000;
+    const auto song = makeSong (sr, { 57, 60, 62, 64, 59, 57, 65, 60, 62, 55 });
+    const auto gap = [] { for (int i = 0; i < 7; ++i) pumpTimers(); };
+    const auto names = [] (ovt::Processor& p) { return p.undoManager.getUndoDescriptions().joinIntoString (","); };
+    const auto fresh = [&] (ovt::Processor& p) { prepare (p, sr, 256); p.setParameter ("retune", 0); p.undoManager.clearUndoHistory(); p.setNoteRecording (true); };
+
+    // One pass over several gaps, usable in each of them
+    {
+        ovt::Processor p;
+        Transport host;
+        fresh (p);
+        play (p, host, song, 0, 3, 1);
+        gap();
+        CHECK (p.noteRecording() && ! p.hostPlaying() && p.hostSeconds() > 2.8 && p.hostSeconds() < 3.1, "Record %d, line at %.2f", p.noteRecording(), p.hostSeconds());
+        CHECK (p.notes().size() == 3 && names (p) == "Record notes", "%d notes in the gap, %s", (int) p.notes().size(), names (p).toRawUTF8());
+        juce::MemoryBlock session;
+        p.getStateInformation (session);
+        ovt::Processor q;
+        q.setStateInformation (session.getData(), (int) session.getSize());
+        CHECK (sameNotes (p.notes(), q.notes()) && sameTakes (p.sungTake(), q.sungTake()), "saved in the gap");
+
+        play (p, host, song, 5, 7, 1);
+        CHECK (p.noteRecording() && p.hostPlaying() && p.hostSeconds() > 6.8, "goes on: line at %.2f", p.hostSeconds());
+        gap();
+        play (p, host, song, 9, 10, 0.5);
+        CHECK (p.noteRecording(), "goes on again");
+        stop (p, host);
+        CHECK (! p.noteRecording() && p.notes().size() == 6 && names (p) == "Record notes", "%d of 6 notes, %s", (int) p.notes().size(), names (p).toRawUTF8());
+        CHECK (p.undoManager.undo() && p.notes().empty() && p.sungTake().empty() && p.undoManager.redo() && p.notes().size() == 6, "one step");
+    }
+
+    // Undo and edits in a gap end the pass
+    {
+        ovt::Processor p;
+        Transport host;
+        fresh (p);
+        play (p, host, song, 0, 3, 1);
+        gap();
+        CHECK (p.undoManager.undo() && p.notes().empty() && ! p.noteRecording() && p.undoManager.redo() && p.notes().size() == 3, "undo in the gap");
+        gap();
+        CHECK (p.notes().size() == 3 && ! p.noteRecording(), "stays so");
+
+        p.setNoteRecording (true);
+        play (p, host, song, 4, 6, 1);
+        gap();
+        CHECK (moveNote (p, 4.4, 66) && moveNote (p, 1.4, 55) && ! p.noteRecording() && names (p) == "Move note,Move note,Record notes,Record notes", "edits in the gap: %s", names (p).toRawUTF8());
+        const auto r = play (p, host, song, 0, 6, 2);
+        CHECK (std::abs (measureMidi (r.out, sr, 4.2, 4.7) - 66.0) < 0.12 && std::abs (measureMidi (r.out, sr, 1.2, 1.7) - 55.0) < 0.12, "and heard: %.2f %.2f", measureMidi (r.out, sr, 4.2, 4.7), measureMidi (r.out, sr, 1.2, 1.7));
+        CHECK (p.notes().size() == 5, "%d notes", (int) p.notes().size());
+        stop (p, host);
+    }
+
+    // The user stopped in the gap, which nobody tells, and plays again: from the recorded place, from before it, or stands when the calls resume.
+    for (const char* what : { "back", "before", "stands" })
+    {
+        ovt::Processor p;
+        Transport host;
+        fresh (p);
+        play (p, host, song, 0, 8, 2);
+        stop (p, host);
+        CHECK (moveNote (p, 1.4, 55) && moveNote (p, 5.4, 50), "edits");
+        p.undoManager.clearUndoHistory();
+        const auto before = p.notes();
+        p.setNoteRecording (true);
+        play (p, host, song, 4, 7, 1);
+        gap();
+        CHECK (p.noteRecording(), "%s: lit in the gap", what);
+
+        if (juce::String (what) == "back")        play (p, host, song, 5, 6, 0.5);
+        else if (juce::String (what) == "before") play (p, host, song, 0, 6, 1);
+        else                                      stop (p, host);
+
+        CHECK (! p.noteRecording() && names (p) == "Record notes", "%s: Record %d, %s", what, p.noteRecording(), names (p).toRawUTF8());
+        CHECK (p.notes().size() == 8 && noteAt (p, 1.4)->mode == ovt::NoteMode::fixed && juce::exactlyEqual (noteAt (p, 5.4)->target, 50.0f), "%s: the edits stay", what);
+        stop (p, host);
+        CHECK (p.undoManager.undo() && sameNotes (p.notes(), before), "%s: undo", what);
+    }
+
+    // Nobody has sung before the gap
+    {
+        ovt::Processor p;
+        Transport host;
+        fresh (p);
+        play (p, host, std::vector<float> ((size_t) (2 * sr)), 0, 2, 1);
+        gap();
+        play (p, host, song, 5, 7, 1);
+        stop (p, host);
+        CHECK (p.notes().size() == 2 && ! p.noteRecording(), "a silent start: %d notes", (int) p.notes().size());
+    }
+}
+
+// A loop whose first round began inside a word: one word, one note.
+void testNoteSeam()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    const double sr = 48000;
+    const auto song = makeSong (sr, { 57, 60, 62, 64 });
+
+    // And where the pitch changes there without a rest, two
+    auto bound = song;
+    for (size_t i = 0, n = (size_t) sr; i < n; ++i)                       // from 60 to 62 at 2.0 s, phase continuous enough for a voice
+        bound[n + i] = 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * 261.626 * (double) i / sr);
+    for (size_t i = 0, n = (size_t) (0.85 * sr); i < n; ++i)
+        bound[(size_t) (2 * sr) + i] = 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi * 293.665 * (double) i / sr);
+
+    for (const auto& [from, voice, notes] : { std::tuple { 2.5, &song, 4 }, { 2.2, &song, 4 }, { 2.7, &song, 4 }, { 1.3, &song, 4 }, { 1.95, &song, 4 }, { 2.0, &bound, 4 } })
+    {
+        ovt::Processor p;
+        Transport host;
+        prepare (p, sr, 512);
+        p.setNoteRecording (true);
+        play (p, host, *voice, from, 4, 0.7, 512);
+        play (p, host, *voice, 0, 4, 0.7, 512);
+        CHECK (! p.noteRecording(), "from %.2f s: ends after one round", from);
+        stop (p, host);
+        CHECK ((int) p.notes().size() == notes, "from %.2f s: %d notes, %d sung", from, (int) p.notes().size(), notes);
+        CHECK (p.undoManager.getUndoDescriptions().size() >= 1 && p.undoManager.getUndoDescription() == "Record notes", "one step");
+    }
+}
+
+// Short loops, and a voice that was moved to where nothing was recorded
+void testNotesMoved()
+{
+    if constexpr (! ovt::Processor::hasNotes)
+        return;
+
+    using Fit = ovt::Processor::NotesFit;
+    const double sr = 48000;
+    const auto song = makeSong (sr, { 57, 60, 62, 64, 59, 57, 65, 60, 62, 55, 57, 60 });
+    const auto shifted = [&] (double by) { std::vector<float> s ((size_t) (by * sr)); s.insert (s.end(), song.begin(), song.end()); return s; };
+    juce::MemoryBlock session, paused;
+    Transport host;
+    {
+        ovt::Processor p;
+        prepare (p, sr, 512);
+        p.setParameter ("retune", 0);
+        p.setNoteRecording (true);
+        play (p, host, song, 0, 12, 2, 512);
+        stop (p, host);
+        CHECK (moveNote (p, 1.4, 65), "edit");
+        p.getStateInformation (session);
+        play (p, host, shifted (1), 0, 9, 1, 512);
+        stop (p, host);
+        CHECK (p.notesFit() == Fit::off, "paused");
+        p.getStateInformation (paused);
+    }
+    // Loops until the verdict is `wanted`; the number of rounds, or -1.
+    const auto loop = [&] (const juce::MemoryBlock& from, const std::vector<float>& voice, double start, double length, Fit wanted, int rounds)
+    {
+        ovt::Processor p;
+        p.setStateInformation (from.getData(), (int) from.getSize());
+        prepare (p, sr, 512);
+        int found = -1;
+        for (int i = 0; i < rounds && found < 0; ++i)
+        {
+            play (p, host, voice, start, start + length, 1, 512);
+            if (p.notesFit() == wanted) found = i + 1;
+        }
+        p.setPlayHead (nullptr);
+        return found;
+    };
+    for (double length : { 1.0, 2.0, 3.0 })
+    {
+        const int back = loop (paused, song, 1, length, Fit::fits, 12), still = loop (paused, shifted (1), 2, length, Fit::fits, 7);
+        CHECK (back > 0 && back * length < 9, "loop of %.0f s, moved back: works after %d rounds", length, back);
+        CHECK (still < 0, "loop of %.0f s, still moved: %d", length, still);
+        CHECK (loop (session, song, 1, length, Fit::off, (int) (9 / length)) < 0, "loop of %.0f s, the right voice", length);
+        std::printf ("  loop of %.0f s: goes on after %d rounds\n", length, back);
+    }
+    for (double length : { 2.0, 3.0 })
+    {
+        const int off = loop (session, shifted (1), 2, length, Fit::off, 12);
+        CHECK (off > 0, "loop of %.0f s, moved voice: not noticed", length);
+        std::printf ("  loop of %.0f s: a moved voice is noticed after %d rounds\n", length, off);
+    }
+
+    // Moved behind everything
+    {
+        ovt::Processor p;
+        p.setStateInformation (session.getData(), (int) session.getSize());
+        prepare (p, sr, 512);
+        const auto late = shifted (20);
+        double at = 0;
+        play (p, host, late, 20, 32, 1, 512, [&] (double t) { if (at <= 0 && p.notesFit() == Fit::off) at = t - 20; });
+        CHECK (at > 0 && at < 9 && std::abs (p.notesShift() - 20.0) < 0.006, "moved by 20 s: noticed after %.1f s, shift %.3f", at, p.notesShift());
+        stop (p, host);
+        juce::MemoryBlock m;
+        p.getStateInformation (m);
+        ovt::Processor copy;
+        copy.setStateInformation (m.getData(), (int) m.getSize());
+        CHECK (copy.notesFit() == Fit::off && std::abs (copy.notesShift() - 20.0) < 0.006, "stored");
+        CHECK (std::abs (measureMidi (play (p, host, song, 0, 3, 0.5, 512).out, sr, 1.2, 1.7) - 65.0) < 0.12, "what is sung in the old place keeps its edit");
+        stop (p, host);
+        CHECK (p.notesFit() == Fit::fits, "and takes the question back");
+        copy.shiftNotes (copy.notesShift());
+        prepare (copy, sr, 512);
+        const double heard = measureMidi (play (copy, host, late, 20, 23, 0.5, 512).out, sr, 21.2, 21.7);
+        CHECK (copy.notesFit() == Fit::fits && std::abs (heard - 65.0) < 0.12, "moved along: %.2f", heard);
+        copy.setPlayHead (nullptr);
+        std::printf ("  moved by 20 s: noticed after %.1f s\n", at);
+    }
+
+    // A new part behind it is no reason to ask, not even with the same tune sung once more
+    auto more = makeSong (sr, { 60, 57, 62, 62, 65, 55, 64, 60, 57, 59, 64, 65 });
+    CHECK (loop (session, [&] { std::vector<float> s ((size_t) (20 * sr)); s.insert (s.end(), more.begin(), more.end()); return s; }(), 20, 12, Fit::off, 1) < 0, "a new part");
+}
+
 void testNoteBounce()
 {
     if constexpr (! ovt::Processor::hasNotes)
@@ -2715,6 +2930,7 @@ int main (int argc, char** argv)
         { "editing", testEditing },       { "keylink", testKeyLink },       { "auto", testAuto },       { "fuzz", testFuzz },               { "midi", testMidiTiming },      { "editorside", testEditorSide },
         { "notes", testNotes },           { "noteedits", testNoteEdits },     { "noterecording", testNoteRecording }, { "notebounce", testNoteBounce },
         { "notesagain", testNotesAgain }, { "notesfit", testNotesFit },
+        { "notegaps", testNoteGaps },     { "noteseam", testNoteSeam },       { "notesmoved", testNotesMoved },
         { "notehosts", testNoteHosts },   { "notesession", testNoteSession }, { "notethreads", testNoteThreads },
        #if JUCE_LINUX || JUCE_BSD
         { "closing", testClosing },

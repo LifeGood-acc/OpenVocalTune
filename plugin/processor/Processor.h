@@ -149,7 +149,8 @@ public:
     static constexpr bool hasNotes = ! isMidiVariant;
     // Armed: records what is sung while the host plays, in ONE pass. It switches itself off when the host stops after something was
     // recorded, when the host jumps back onto what this pass has recorded already (loop: the first round counts), and with every note edit,
-    // drag, undo, redo and Clear. A pass without any voice changes nothing.
+    // drag, undo, redo and Clear. A pass without any voice changes nothing. A host that just ceases to call (Logic, on a silent track) has not
+    // stopped: Record stays on, what was sung so far can be seen and used, and the pass goes on with the next call.
     void              setNoteRecording (bool);
     bool              noteRecording() const noexcept;
     void              setNotesOn (bool);                       // off = everything sounds as in Live; the edits stay. Kept in the session, default on
@@ -168,7 +169,8 @@ public:
     void              endNoteDrag (const juce::String& name, bool keep = true);
     void              clearNotes();                            // recording and notes; one undo step
     // Do the notes still belong to what is sung? Compared while the host plays (not offline), if there are edits and they are on. Off = the
-    // voice does not match the recording: the edits are paused, as if switched off, until it fits again.
+    // voice does not match the recording: the edits are paused, as if switched off, until it fits again. Also off, but with nothing paused:
+    // the recorded voice now sounds where nothing was recorded; then notesShift() is never 0.
     enum class NotesFit { fits, off };
     NotesFit          notesFit() const noexcept;
     double            notesShift() const noexcept;             // seconds by which moving all notes would fit, 0 = no clear answer
@@ -270,7 +272,7 @@ private:
     void saveSettings (juce::XmlElement&) const;
 
     //---------------------------------------------------------------------------------------------- notes, see ProcessorNotes.cpp
-    struct NotesState { std::shared_ptr<const SungTake> take; NoteList list; bool off = false; double shift = 0.0; };    // off, shift: see notesFit()
+    struct NotesState { std::shared_ptr<const SungTake> take; NoteList list; FitCheck::Answer fit; };
     struct NotesStep                                           // what an undo step holds
     {
         NotesState before, after;
@@ -293,8 +295,11 @@ private:
         double voiceEnd = -1.0e9;
         std::uint32_t firstId = 1;
         int voicedFrames = 0;
+        double lastTime = -1.0e9;                              // of the last frame
+        double openUntil = -1.0e9;                             // a round of a loop may go on over the start of the pass up to here
+        std::uint32_t stops = 0;                               // stopCount when it began
     };
-    struct LoadedNotes { SungTake take; NoteList list; std::uint32_t nextId = 1, takeVersion = 0; bool off = false, anyway = false; double shift = 0.0; };
+    struct LoadedNotes { SungTake take; NoteList list; std::uint32_t nextId = 1, takeVersion = 0; FitCheck::Answer fit; bool anyway = false; };
 
     double readPlayHead (int numSamples) noexcept;             // audio thread. Position of the block, NaN = stopped or unknown
     void collectRecording();                                   // engine -> heardPoints
@@ -303,7 +308,8 @@ private:
     void pollNotes();
     void pollFit (const std::vector<SungPoint>&);
     void judgeFit();
-    void setFit (bool off, double shift, bool anyway);
+    void setFit (const FitCheck::Answer&, bool anyway);
+    FitCheck::Answer currentFit() const noexcept               { return { fitOff, fitShift, fitAway }; }
     bool addToPass (const SungPoint*, int count);              // one stretch without a jump. false = the pass is over
     void feedPass (const std::vector<SungPoint>&);
     bool roomFor (const std::vector<SungPoint>&);
@@ -320,7 +326,7 @@ private:
     void changeNotes (NoteList&&);
     void changeNotes (const NotesState&);
     std::shared_ptr<const SungTake> sharedTake();
-    NotesState notesState()                                    { return { sharedTake(), noteList, fitOff, fitShift }; }
+    NotesState notesState()                                    { return { sharedTake(), noteList, currentFit() }; }
     std::shared_ptr<NotesStep> addNotesStep (const juce::String& name, NotesState before, bool recording = false);
     void applyNotesStep (NotesStep&, bool forward);
     void publishNotes();
@@ -345,20 +351,21 @@ private:
     std::shared_ptr<NotesStep> loadStep;                       // the last one
     FitCheck fitCheck;
     int  notesSession = 0, quietTicks = 0, cutTicks = 0, sleepTicks = 0;
-    std::uint32_t seenBlocks = 0;
-    bool shownPlaying = false, shownTime = true, wasPlaying = false;
+    std::uint32_t seenBlocks = 0, seenStops = 0;
+    bool shownPlaying = false, shownTime = true, restingPass = false;
 
     std::atomic<bool> recordingArmed { false }, notesEnabled { true };
-    std::atomic<bool> fitOff { false }, fitAnyway { false }, fitWanted { false }, takeFull { false };     // see notesFit()
+    std::atomic<bool> fitOff { false }, fitAway { false }, fitAnyway { false }, fitWanted { false }, takeFull { false };     // see notesFit()
     std::atomic<double> fitShift { 0.0 };
     std::atomic<bool> playingNow { false }, timeUsable { true }, audioAsleep { false };
     std::atomic<double> heardSeconds { -1.0 };
-    std::atomic<std::uint32_t> blockCount { 0 };
+    std::atomic<std::uint32_t> blockCount { 0 }, stopCount { 0 };     // stopCount: how often the host has said that it stopped
     struct HostClock                                           // audio thread
     {
         double last = std::numeric_limits<double>::quiet_NaN(), lastLength = 0.0;
         double frozen = 0.0, running = 0.0;                    // seconds: position stands still while playing / moves while stopped
         double sinceCollected = 0.0;
+        bool playing = false;
     } hostClock;
     double blockRate = 44100.0;
 

@@ -346,7 +346,7 @@ void Processor::render (juce::AudioBuffer<float>& buffer, const juce::MidiBuffer
         hostTime = readPlayHead (numSamples);
         noteMaps.update ([this] (const NoteMap* map) noexcept { dsp.setNotes (map); });
         const auto* map = noteMaps.current();
-        const bool apply = notesEnabled.load (std::memory_order_relaxed) && ! fitOff.load (std::memory_order_relaxed);
+        const bool apply = notesEnabled.load (std::memory_order_relaxed) && (! fitOff.load (std::memory_order_relaxed) || fitAway.load (std::memory_order_relaxed));
         dsp.setNotes (map != nullptr && ! map->empty() && apply ? map : nullptr);
         dsp.setRecording (recordingArmed.load (std::memory_order_relaxed) || (fitWanted.load (std::memory_order_relaxed) && ! isNonRealtime()));
     }

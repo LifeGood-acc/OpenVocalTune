@@ -238,6 +238,8 @@ double Processor::readPlayHead (int numSamples) noexcept
         timeUsable.store (usable && hostClock.running < 2.0, std::memory_order_relaxed);
 
     playingNow.store (playing, std::memory_order_relaxed);
+    if (std::exchange (hostClock.playing, playing) && ! playing)
+        stopCount.fetch_add (1, std::memory_order_relaxed);
 
     // While the host plays, the output is what came in one latency ago.
     if (usable)
@@ -358,7 +360,7 @@ void Processor::changeNotes (const NotesState& state)
     if (std::exchange (takeCopy, state.take) != state.take)
     {
         takeFull = take.seconds() > SungTake::maxSeconds - 1.0;
-        setFit (state.off, state.shift, false);
+        setFit (state.fit, false);
         fitCheck.takeChanged();
         judgeFit();                                            // with what was sung last
     }
@@ -555,7 +557,7 @@ void Processor::clearNotes()
             return;
 
         auto before = notesState();
-        changeNotes (NotesState { std::make_shared<const SungTake>(), {} });
+        changeNotes (NotesState { std::make_shared<const SungTake>(), {}, {} });
         publishNotes();
         addNotesStep ("Clear notes", std::move (before));
         notesChanged.sendChangeMessage();
@@ -575,7 +577,7 @@ void Processor::shiftNotes (double seconds)
             return;
 
         const double by = std::round (seconds / frame) * frame;        // both by the same, whatever the grid of the take
-        NotesState moved { nullptr, noteList };
+        NotesState moved { nullptr, noteList, {} };
         auto recorded = std::make_shared<SungTake> (take);
         recorded->shift (by);
 
@@ -639,7 +641,8 @@ void Processor::pollNotes()
             noteMaps.collect();
         }
 
-        // Logic stops calling when it stops, without telling that it does not play any more.
+        // Logic stops calling when it stops, without telling that it does not play any more; and also while it plays, when a track has been
+        // silent for a moment. Nobody can tell which it is, so a recording stays open.
         const auto blocks = blockCount.load (std::memory_order_relaxed);
         sleepTicks = blocks == seenBlocks ? juce::jmin (sleepTicks + 1, asleepAfter) : 0;
         seenBlocks = blocks;
@@ -650,7 +653,8 @@ void Processor::pollNotes()
         if (std::exchange (shownPlaying, playing) != playing || std::exchange (shownTime, time) != time)
             notesChanged.sendChangeMessage();
 
-        if (std::exchange (wasPlaying, playing) && ! playing)
+        const auto stops = stopCount.load (std::memory_order_relaxed);
+        if (std::exchange (seenStops, stops) != stops)
             fitCheck.hostStopped (take);
 
         if (beforeDrag)
@@ -672,12 +676,19 @@ void Processor::pollNotes()
         {
             quietTicks = points.empty() ? quietTicks + 1 : 0;
 
-            const bool stopped = quietTicks >= quietAfterStop && ! (playing && noteRecording());
+            const bool stopped = quietTicks >= quietAfterStop && ! (playingNow && noteRecording());
+            const bool cut = std::none_of (pass->segments.begin(), pass->segments.end(), [] (const Segment& s) { return ! s.uncut.empty(); });
+            const bool resting = quietTicks > 0 && audioAsleep && cut && pass->step != nullptr;
 
             if (stopped && pass->step == nullptr)
                 pass.reset();                                  // nobody has sung: as if nothing had been played
-            else if (stopped && std::none_of (pass->segments.begin(), pass->segments.end(), [] (const Segment& s) { return ! s.uncut.empty(); }))
+            else if (stopped && cut)
                 finishPass();
+            else if (! std::exchange (restingPass, resting) && resting)
+            {
+                publishNotes();                                // nothing is heard now, so they may change
+                tellHostOfState();                             // it may have stopped, and the user save the session
+            }
             else if (++cutTicks >= cutEvery || quietTicks > 0)
                 cutPass (false);
         }
@@ -687,7 +698,7 @@ void Processor::pollNotes()
             return n.mode != NoteMode::automatic || n.retuneMs >= 0.0f || n.vibrato < 0.0f || n.vibrato > 0.0f;
         });
         if (! edits && fitOff)
-            setFit (false, 0.0, false);                        // nothing to pause
+            setFit ({}, false);                                // nothing to pause
         fitWanted = edits && ! pass && ! recordingArmed && ! fitAnyway && notesOn() && ! take.empty();
     }
 }
@@ -695,7 +706,7 @@ void Processor::pollNotes()
 //==================================================================================================
 // Does the voice belong to the notes?
 
-void Processor::setFit (bool off, double shift, bool anyway)
+void Processor::setFit (const FitCheck::Answer& fit, bool anyway)
 {
     {
         const juce::ScopedLock sl (notesLock);
@@ -703,18 +714,17 @@ void Processor::setFit (bool off, double shift, bool anyway)
         if (loadedNotes != nullptr)
             return;                                            // the state of a newer session is in force already
 
-        const bool changed = fitOff.exchange (off) != off, moved = ! juce::exactlyEqual (fitShift.exchange (shift), shift);
-        if (fitAnyway.exchange (anyway) == anyway && ! changed && ! moved)
+        const auto before = currentFit();
+        fitAway  = fit.away;                                   // first: it says what `off` means
+        fitOff   = fit.off;
+        fitShift = fit.shift;
+        if (fitAnyway.exchange (anyway) == anyway && before.off == fit.off && before.away == fit.away && juce::exactlyEqual (before.shift, fit.shift))
             return;
     }
     notesChanged.sendChangeMessage();
 }
 
-void Processor::judgeFit()
-{
-    const auto answer = fitCheck.judge (take, { fitOff, fitShift });
-    setFit (answer.off, answer.shift, fitAnyway);
-}
+void Processor::judgeFit()                                     { setFit (fitCheck.judge (take, currentFit()), fitAnyway); }
 
 void Processor::pollFit (const std::vector<SungPoint>& points)
 {
@@ -736,7 +746,7 @@ void Processor::useNotesAnyway()
         if (! fitOff)
             return;
 
-        setFit (false, 0.0, true);
+        setFit ({}, true);
         tellHostOfState();
     }
 }
@@ -752,6 +762,17 @@ void Processor::feedPass (const std::vector<SungPoint>& points)
         size_t to = from + 1;
         while (to < points.size() && to - from < atOnce && points[to].time > points[to - 1].time && points[to].time < points[to - 1].time + jump)
             ++to;
+
+        // The host has said that it stopped, and this is what was played after that.
+        if (pass && pass->stops != stopCount && std::abs (points[from].time - pass->lastTime) > jump)
+        {
+            if (pass->step != nullptr)
+            {
+                finishPass();
+                return;
+            }
+            pass.reset();                                      // nobody has sung yet
+        }
 
         if (! addToPass (points.data() + from, (int) (to - from)))
         {
@@ -771,6 +792,7 @@ bool Processor::addToPass (const SungPoint* points, int count)
     {
         pass = std::make_unique<Pass>();
         pass->firstId = nextNoteId;
+        pass->stops = stopCount;
         cutTicks = cutEvery;
     };
     if (! pass)
@@ -779,10 +801,23 @@ bool Processor::addToPass (const SungPoint* points, int count)
     // Back where this pass has been before?
     const auto onGrid = [] (double t) { return std::round (t / frame) * frame; };
     const double first = onGrid (points[0].time);
-    const auto at = [&] (const Segment& s) { return first > s.range.start - jump && first < s.range.end + jump; };
-    auto it = std::find_if (pass->segments.begin(), pass->segments.end(), at);
+    const auto behind = [&] (const Segment& s) { return std::abs (first - s.range.end) < jump; };      // goes on there, even if the next one is as near
+    const auto within = [&] (const Segment& s) { return first > s.range.start - 0.5 * frame && first < s.range.end + jump; };
+    auto it = std::find_if (pass->segments.begin(), pass->segments.end(), behind);
+    if (it == pass->segments.end())
+        it = std::find_if (pass->segments.begin(), pass->segments.end(), within);
 
-    if (it != pass->segments.end() && first < it->range.end - again)
+    // A pass that began inside a word may have no pitch for its first moments. The next round knows better.
+    const auto seam = [this] (const Segment& s)
+    {
+        double t = s.range.start;
+        while (t < s.range.start + margin && pass->sung.at (t).midi < 0.0f)
+            t += frame;
+        return t;
+    };
+    const bool goesOn = first < pass->openUntil && std::abs (first - pass->lastTime) < jump;
+
+    if (it != pass->segments.end() && first < it->range.end - again && ! goesOn)
     {
         if (pass->step != nullptr)
             return false;
@@ -790,15 +825,26 @@ bool Processor::addToPass (const SungPoint* points, int count)
         it = pass->segments.end();
     }
 
+    pass->lastTime = points[count - 1].time;
+
     bool over = false;
-    if (pass->step != nullptr)
+    const auto stopAt = [&] (double end)
+    {
+        while (count > 0 && points[count - 1].time >= end)
+        {
+            over = over || points[count - 1].time > end + again;
+            --count;
+        }
+    };
+    if (goesOn)
+        stopAt (pass->openUntil);
+    else if (pass->step != nullptr)
         for (const auto& s : pass->segments)
-            if (s.range.start > first + jump)                  // it runs into something from before
-                while (count > 0 && points[count - 1].time >= s.range.start)
-                {
-                    over = over || points[count - 1].time > s.range.start + again;
-                    --count;
-                }
+            if (s.range.start > first + 0.5 * frame && s.range.start <= pass->lastTime)      // it runs into something from before
+            {
+                pass->openUntil = seam (s);
+                stopAt (pass->openUntil);
+            }
     if (count == 0)
         return ! over;
 
@@ -849,6 +895,8 @@ bool Processor::addToPass (const SungPoint* points, int count)
     for (auto other = segments.begin(); other != segments.end(); ++other)      // it may have closed a gap
         if (other != it && meet (it->range, other->range))
         {
+            if (it->range.start < other->range.start)
+                pass->openUntil = seam (*other);               // a few frames may be missing yet
             other->range = other->uncut = hull (it->range, other->range);
             other->fresh.clear();
             segments.erase (it);
@@ -1112,7 +1160,7 @@ void Processor::finishPass()
         pass->step->after = notesState();
         publishNotes();                                        // not before: what is heard shall not change while it is recorded
         takeFull = take.seconds() > SungTake::maxSeconds - 1.0;
-        setFit (false, 0.0, false);
+        setFit ({}, false);
         fitCheck.clear();
         notesChanged.sendChangeMessage();
         tellHostOfState();
@@ -1131,16 +1179,15 @@ void Processor::saveNotes (juce::XmlElement& parent) const
         NoteList list;
         juce::String text;
         std::uint32_t version = 0;
-        bool off = false, anyway = false;
-        double shift = 0.0;
+        FitCheck::Answer fit;
+        bool anyway = false;
         {
             const juce::ScopedLock sl (notesLock);
             const auto& t = loadedNotes != nullptr ? loadedNotes->take : take;
             list    = loadedNotes != nullptr ? loadedNotes->list : noteList;
             version = loadedNotes != nullptr ? loadedNotes->takeVersion : takeVersion;
-            off     = fitOff;
+            fit     = currentFit();
             anyway  = fitAnyway;
-            shift   = fitShift;
 
             if (! t.empty())
             {
@@ -1169,10 +1216,10 @@ void Processor::saveNotes (juce::XmlElement& parent) const
             e->setAttribute ("list", listToText (list));
         if (text.isNotEmpty())
             e->setAttribute ("take", text);
-        if (off)                                               // a copy of this instance that bounces shall sound the same
+        if (fit.off)                                           // a copy of this instance that bounces shall sound the same
         {
-            e->setAttribute ("fit", "off");
-            e->setAttribute ("shift", shift);
+            e->setAttribute ("fit", fit.away ? "away" : "off");
+            e->setAttribute ("shift", fit.shift);
         }
         if (anyway)
             e->setAttribute ("fit", "anyway");
@@ -1201,9 +1248,10 @@ void Processor::loadNotes (const juce::XmlElement& parent)
 
             const auto fit = e->getStringAttribute ("fit");
             const double shift = e->getDoubleAttribute ("shift");
-            loaded->off    = fit == "off" && ! loaded->take.empty();
-            loaded->anyway = fit == "anyway";
-            loaded->shift  = loaded->off && std::abs (shift) < maxHostTime ? shift : 0.0;
+            loaded->fit.off   = (fit == "off" || fit == "away") && ! loaded->take.empty();
+            loaded->fit.away  = loaded->fit.off && fit == "away";
+            loaded->fit.shift = loaded->fit.off && std::abs (shift) < maxHostTime ? shift : 0.0;
+            loaded->anyway    = fit == "anyway";
         }
 
         recordingArmed = false;                                // what is played now belongs to the last session
@@ -1211,9 +1259,10 @@ void Processor::loadNotes (const juce::XmlElement& parent)
             const juce::ScopedLock sl (notesLock);
             noteMaps.publish (std::make_unique<const NoteMap> (loaded->list));
             loaded->takeVersion = ++versionCounter;
-            fitOff    = loaded->off;
+            fitAway   = loaded->fit.away;
+            fitOff    = loaded->fit.off;
             fitAnyway = loaded->anyway;
-            fitShift  = loaded->shift;
+            fitShift  = loaded->fit.shift;
             loadedNotes = std::move (loaded);
             notesEnabled = on;
         }
@@ -1236,7 +1285,7 @@ void Processor::adoptLoadedNotes()
     }
 
     auto before = notesState();                                // with the notes as they were before a drag
-    before.off = false;
+    before.fit = {};
     if (beforeDrag)
         before.list = *beforeDrag;
     {
