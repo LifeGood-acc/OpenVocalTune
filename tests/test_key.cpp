@@ -248,7 +248,7 @@ void realTime()
         std::printf ("     %.0f Hz\n", fs);
         atMost ("allocations on the audio thread", static_cast<double> (gAllocations.load()), 0.0);
         if (! kSanitized) atMost ("CPU, percent of one core", 100.0 * sum / (budget * static_cast<double> (times.size())), 3.0);
-        atMost ("slowest 64-sample block, percent of its time", 100.0 * *std::max_element (times.begin(), times.end()) / budget, 15.0);
+        if (! kSanitized) atMost ("slowest 64-sample block, percent of its time", 100.0 * *std::max_element (times.begin(), times.end()) / budget, 15.0);
     }
     // The reading side: called from a timer in the editor.
     ovt::KeyAnalyzer a;
