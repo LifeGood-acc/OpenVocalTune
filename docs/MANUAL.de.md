@@ -601,8 +601,15 @@ Die Verzögerung hängt von Voice und Quality ab. Der genaue Wert steht im Plug-
 - **Live** nimmst du nur, wenn dich die Verzögerung beim Singen stört. Er klingt etwas rauer, vor allem bei tiefen
   Stimmen und großen Tonsprüngen.
 
-**Wichtig:** Die Zahlen sagen, wann der **Ton** ankommt. Die **Korrektur** einer neuen Note braucht in allen Modi etwa
-25 ms, weil erst die Tonhöhe erkannt werden muss. Live macht den Klang schneller, nicht die Korrektur.
+**Wichtig:** Die Zahlen sagen, wann der **Ton** ankommt. Eine neue Note zu erkennen dauert länger und hängt von der
+Stimme ab. Bis die Tonhöhe innerhalb von 50 Cent bleibt: etwa 6–10 ms bei Sopran, 10–17 ms bei Alt/Tenor, 15–27 ms bei
+einer tiefen Männerstimme, 11–21 ms bei einem Instrument und 20–46 ms bei einem Bass-Instrument. Die **Retune-Zeit**
+kommt dazu. Bei 0 ms ist die Erkennung die ganze Wartezeit. Bei 20 ms sind danach 63 % des restlichen Fehlers weg.
+
+In **Live** folgen Vibrato und Bewegungen von etwa einem Halbton einem neueren Blick auf die Tonhöhe, damit die
+Korrektur zu dem Klang passt, der schon spielt. Die angezeigte Verzögerung bleibt 2,5 ms. Größere Sprünge warten weiter
+auf die bestätigte Tonhöhe. Ein kürzeres Fenster bleibt ein paar Millisekunden auf einem Ton zwischen den beiden sitzen,
+und dem zu folgen würde den Sprung verschmieren.
 
 Dazu kommen Puffer und Wandler deines Audio-Interfaces. Beim Abspielen gleicht das Musikprogramm die Verzögerung aus.
 

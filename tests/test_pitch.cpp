@@ -532,6 +532,92 @@ void testCpu()
 #endif
         }
 }
+
+void testEarly()
+{
+    std::printf ("\n== Early pitch for live: vibrato ahead of the centre, leaps left to the centre\n");
+    const double fs = 48000.0;
+    for (VoiceType v : { VoiceType::soprano, VoiceType::altoTenor, VoiceType::lowMale, VoiceType::instrument })
+    {
+        PitchDetector d; d.prepare (fs); d.setVoiceType (v);
+        const double a = rangeFor (v).minHz * 1.45, b = a * std::exp2 (4.0 / 12.0), t0 = 0.30;
+        Synth s; s.fs = fs; s.seconds = 0.55; s.breathSnrDb = 35; s.f0 = [=] (double t) { return t < t0 ? a : b; };
+        const Signal sig = synthVoice (s);
+        d.reset();
+        int stolen = 0;
+        for (size_t i = 0; i < sig.x.size(); ++i)
+        {
+            if (! d.pushSample (sig.x[i])) continue;
+            const double t = static_cast<double> (i) / fs;
+            if (t < t0) continue;
+            const auto& slow = d.latest();
+            const auto& fast = d.early();
+            if (! slow.voiced || ! fast.voiced) continue;
+            const double apart = std::abs (1200.0 * std::log2 (static_cast<double> (fast.hz) / slow.hz));
+            if (apart > 110.0) ++stolen;
+        }
+        std::printf ("%-10s third: hops where early left the centre by >110 cents: %d\n", voiceName (v), stolen);
+        check (stolen == 0, std::string (voiceName (v)) + ": early followed a compromise period away from the centre");
+    }
+    for (VoiceType v : { VoiceType::altoTenor, VoiceType::lowMale, VoiceType::bassInstrument })
+    {
+        PitchDetector d; d.prepare (fs); d.setVoiceType (v);
+        const double a = rangeFor (v).minHz * 1.5, b = a * 2.0, t0 = 0.30;
+        Synth s; s.fs = fs; s.seconds = 0.55; s.breathSnrDb = 35; s.f0 = [=] (double t) { return t < t0 ? a : b; };
+        const Signal sig = synthVoice (s);
+        d.reset();
+        bool stolen = false;
+        for (size_t i = 0; i < sig.x.size(); ++i)
+        {
+            if (! d.pushSample (sig.x[i])) continue;
+            const double t = static_cast<double> (i) / fs;
+            if (t < t0) continue;
+            const auto& slow = d.latest();
+            const auto& fast = d.early();
+            const bool centreOld = slow.voiced && std::abs (1200.0 * std::log2 (static_cast<double> (slow.hz) / a)) < 50.0;
+            const bool edgeNew = fast.voiced && std::abs (1200.0 * std::log2 (static_cast<double> (fast.hz) / b)) < 50.0;
+            if (centreOld && edgeNew) stolen = true;
+        }
+        check (! stolen, std::string (voiceName (v)) + ": early took an octave while the centre still held the old note");
+    }
+    {
+        PitchDetector d; d.prepare (fs); d.setVoiceType (VoiceType::altoTenor);
+        Synth s; s.fs = fs; s.seconds = 0.6; s.breathSnrDb = 40; const double f = 196.0;
+        s.f0 = [f] (double t) { return f * std::exp2 (0.4 / 12.0 * std::sin (2 * kPi * 5.5 * t)); };
+        const Signal sig = synthVoice (s);
+        d.reset();
+        std::vector<double> err; int voiced = 0, hops = 0, newer = 0;
+        for (size_t i = 0; i < sig.x.size(); ++i)
+        {
+            if (! d.pushSample (sig.x[i])) continue;
+            ++hops;
+            const auto& e = d.early();
+            if (! e.voiced) continue;
+            if (d.earlyLagSamples() + 8 < d.lagSamples()) ++newer;
+            const int at = static_cast<int> (i) - d.earlyLagSamples();
+            if (at < static_cast<int> (0.08 * fs)) continue;
+            ++voiced;
+            err.push_back (std::abs (1200.0 * std::log2 (static_cast<double> (e.hz) / sig.f0[static_cast<size_t> (at)])));
+        }
+        std::sort (err.begin(), err.end());
+        const double med = err.empty() ? 999.0 : err[err.size() / 2];
+        std::printf ("alto vibrato, early median %.2f cents, voiced %.0f %%, newer than centre %.0f %%\n", med, 100.0 * voiced / std::max (1, hops), 100.0 * newer / std::max (1, hops));
+        check (med < 8.0, fmt ("early vibrato median %.2f cents", med));
+        check (voiced > hops / 2, "early vibrato stayed voiced");
+        check (newer > hops / 2, "early vibrato is newer than the centre lag");
+    }
+    {
+        PitchDetector d; d.prepare (fs); d.setVoiceType (VoiceType::altoTenor); d.reset();
+        int voiced = 0;
+        Rng rng (1);
+        for (int i = 0; i < static_cast<int> (fs); ++i)
+        {
+            if (! d.pushSample (static_cast<float> (0.2 * rng.gauss()))) continue;
+            if (d.early().voiced) ++voiced;
+        }
+        check (voiced == 0, fmt ("early on noise: %.0f voiced hops", static_cast<double> (voiced)));
+    }
+}
 } // namespace
 
 int main (int argc, char** argv)
@@ -544,6 +630,7 @@ int main (int argc, char** argv)
     if (want ("voicing"))    testVoicing();
     if (want ("robustness")) testRobustness();
     if (want ("cpu"))        testCpu();
+    if (want ("early"))      testEarly();
     std::printf ("\n%s (%d failed checks, %d known shortfalls)\n", failures ? "FAILED" : "PASSED", failures, shortfalls);
     return failures ? 1 : 0;
 }

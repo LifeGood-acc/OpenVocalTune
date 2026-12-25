@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Live:** vibrato and moves of about a semitone follow a newer pitch, so the correction matches the sound that is already playing. The announced delay stays 2.5 ms. Larger leaps still wait for the confirmed pitch.
+- The handbook states how long a new note takes to be recognised, per voice, instead of one figure of 25 ms for every voice.
+
 ## 1.2.0 - 2026-12-24, move notes by hand
 
 - **Notes view** in OVT: switch from **Graph** to **Notes**, click **Record notes**, play the song, and the sung notes

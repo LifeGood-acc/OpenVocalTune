@@ -9,6 +9,7 @@
 // Pitch  = `sung` values are MIDI numbers at A = 440 Hz, whatever Concert A says. `target` counts from Concert A: 69.0 is always in tune
 //          with the current Concert A, fractions are cents.
 #include <cstdint>
+#include <stddef.h>
 #include <vector>
 
 namespace ovt

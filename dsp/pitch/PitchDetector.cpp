@@ -13,6 +13,7 @@
 // All window sums use whole blocks, so there is no recursive accumulation, no drift, and the result is a deterministic function
 // of the recent input. Work is spread over the hop: only the newest block, peak picking and the tracker run on the hop sample.
 #include "PitchDetector.h"
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -169,7 +170,10 @@ struct PitchDetector::Impl
     float refLevel = 0;
     struct TrailPoint { float time = 0, pitch = 0; };       // time in decimated samples before now, pitch in octaves
     std::array<TrailPoint, kTrail> trail {}; int trailLen = 0;
-    PitchEstimate est;
+    PitchEstimate est, earlyEst;
+    float earlySmooth = 0;
+    bool  earlyHave = false;
+    int   earlyLag = 0, earlyHold = 0;
 
     void prepare (double sampleRate);
     void buildLayout (Layout&, VoiceType) const;
@@ -326,7 +330,7 @@ void PitchDetector::Impl::clearSignal() noexcept
     std::fill (levelRing.begin(), levelRing.end(), 0.0f); std::fill (hfRing.begin(), hfRing.end(), 0.0f);
     inPos = 0; decimCount = 0; hp1 = hp2 = 0; blockPos = 0; hopFill = 0; groupsDone = 0; ringPos = 0;
     numPrev = 0; state = State::unvoiced; edgeHits = centreHits = misses = onsetAge = 0; edgeLag = lastCentreLag = 0; heldLag = 100; pendingLag = 0; pendingHits = holdAge = 0; refLevel = 0; trailLen = 0;
-    est = {};
+    est = earlyEst = {}; earlySmooth = 0; earlyHave = false; earlyLag = 0; earlyHold = 0;
 }
 
 //======================================================================================================================
@@ -802,6 +806,40 @@ void PitchDetector::Impl::finishHop() noexcept
         publish (heldLag, edgeQuality);
     }
     else est = {};
+
+    // Live monitoring plays audio from a few milliseconds ago. The centre pitch belongs further back, so vibrato and
+    // drift are corrected a little late. The edge view is recent enough to close that gap, but only while it still
+    // agrees with the tracked note: through a real leap it parks on a compromise period (confidence 1) for several
+    // hops, and following that smears the jump. A short hold bridges one bad hop; a short smoother takes off a spike.
+    {
+        constexpr float kSame = 0.06f;
+        const bool agree = state == State::tracking && heldLag > 0.0f && edgeLag > 0.0f && edgeHits > 0
+                           && edgeQuality >= onThr && std::abs (heldLag / edgeLag - 1.0f) <= kSame;
+        if (agree)
+        {
+            const float fresh = static_cast<float> (l.rate) / edgeLag;
+            const float hopSec = static_cast<float> (l.hop) / static_cast<float> (l.rate);
+            const float a = 1.0f - std::exp (-hopSec / 0.0015f);
+            if (! earlyHave || std::abs (fresh / earlySmooth - 1.0f) > kSame) earlySmooth = fresh;
+            else earlySmooth += a * (fresh - earlySmooth);
+            earlyHave = true;
+            earlyHold = 4;
+            const double width = std::max ({ static_cast<double> (edgeLag), kEdgeMinSec * l.rate, kEdgeMinPeriods * l.centre });
+            const int filter = (static_cast<int> (l.fir.size()) - 1) / 2 + (kLpTaps - 1) / 2 * l.decim;
+            earlyLag = std::max (0, static_cast<int> (std::lround (0.5 * width * l.decim)) + filter);
+            earlyEst.voiced = true;
+            earlyEst.hz = earlySmooth;
+            earlyEst.confidence = clamp01 ((edgeQuality - 0.4f) / 0.58f);
+        }
+        else if (earlyHold > 0 && earlyEst.voiced && heldLag > 0.0f
+                 && std::abs (static_cast<float> (l.rate) / heldLag / earlyEst.hz - 1.0f) <= kSame)
+            --earlyHold;
+        else
+        {
+            earlyEst = {}; earlyLag = 0; earlyHave = false; earlyHold = 0;
+        }
+    }
+
     refLevel *= 0.9985f;   // ~ -6.5 dB per second at a 1 ms hop
     if (refLevel < 1.0e-12f) refLevel = 0;
 
@@ -826,6 +864,8 @@ void PitchDetector::setVoiceType (VoiceType v) noexcept
 void PitchDetector::setTracking (float a) noexcept { impl->tracking = a >= 0.0f ? (a <= 1.0f ? a : 1.0f) : 0.0f; }
 bool PitchDetector::pushSample (float mono) noexcept { return impl->push (mono); }
 const PitchEstimate& PitchDetector::latest() const noexcept { return impl->est; }
+const PitchEstimate& PitchDetector::early() const noexcept  { return impl->earlyEst; }
 int  PitchDetector::lagSamples() const noexcept { return impl->lay->lagInput; }
+int  PitchDetector::earlyLagSamples() const noexcept { return impl->earlyEst.voiced ? impl->earlyLag : 0; }
 int  PitchDetector::hopSamples() const noexcept { return impl->lay->hop * impl->lay->decim; }
 } // namespace ovt

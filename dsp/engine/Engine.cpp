@@ -576,22 +576,36 @@ struct Lane
         while (noteCount > 0 && notes[static_cast<size_t> (noteHead)].time + controlLag <= now)
             applyOldestNote();
 
-        PitchEstimate e = detector.latest();
-        if (! isFiniteBits (e.hz) || e.hz <= 0.0f) { e.hz = 0.0f; e.voiced = false; }
-        e.confidence = cleanParam (e.confidence, 0.0f, 1.0f, 0.0f);
+        PitchEstimate aligned = detector.latest();
+        if (! isFiniteBits (aligned.hz) || aligned.hz <= 0.0f) { aligned.hz = 0.0f; aligned.voiced = false; }
+        aligned.confidence = cleanParam (aligned.confidence, 0.0f, 1.0f, 0.0f);
+
+        // Live plays audio from a few milliseconds ago; the centre pitch is older than that, so vibrato is corrected
+        // late. early() is the edge view while it still agrees with the tracked note. Leaps stay on the centre: the
+        // edge's compromise period would smear them. The recording keeps the centre pitch at its own lag.
+        PitchEstimate drive = aligned;
+        if (quality == QualityMode::live)
+        {
+            PitchEstimate fast = detector.early();
+            if (! isFiniteBits (fast.hz) || fast.hz <= 0.0f) { fast.hz = 0.0f; fast.voiced = false; }
+            fast.confidence = cleanParam (fast.confidence, 0.0f, 1.0f, 0.0f);
+            if (fast.voiced) drive = fast;
+        }
 
         // The shifter still sees every periodic sound, only the corrector is spared the noise.
-        PitchEstimate sung = e;
-        if (! gate.update (e)) { sung.hz = 0.0f; sung.voiced = false; }
+        const bool open = gate.update (aligned);
+        PitchEstimate sung = drive;
+        if (! open) { sung.hz = 0.0f; sung.voiced = false; }
         last = corrector.process (sung, std::max (1, sinceRefresh), note);
-        heard = sung;
-        lastConfidence = e.confidence;
+        heard = aligned;
+        if (! open) { heard.hz = 0.0f; heard.voiced = false; }
+        lastConfidence = drive.confidence;
         const float ratio = cleanParam (last.ratio, 0.25f, 4.0f, 1.0f);
 
         ratioFrom = ratioNow;
         ratioTo   = ratio;
         f0From    = f0To;
-        f0To      = e.voiced ? e.hz : 0.0f;
+        f0To      = drive.voiced ? drive.hz : 0.0f;
         pos       = 0;
         length    = std::max (1, detector.hopSamples());
 

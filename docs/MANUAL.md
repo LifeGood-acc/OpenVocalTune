@@ -586,8 +586,9 @@ The delay depends on Voice and Quality. The exact value is shown in the plug-in 
 - Use **Live** only if the delay bothers you while singing. It sounds somewhat rougher, especially with low voices and
   large pitch jumps.
 
-**Important:** the numbers say when the **sound** arrives. The **correction** of a new note takes about 25 ms in all
-modes, because the pitch has to be recognised first. Live makes the sound faster, not the correction.
+**Important:** the numbers say when the **sound** arrives. Recognising a new note takes longer, and it depends on the voice. Until the pitch stays within 50 cents: about 6–10 ms for soprano, 10–17 ms for alto/tenor, 15–27 ms for a low male voice, 11–21 ms for an instrument, and 20–46 ms for a bass instrument. **Retune speed** is on top of that. At 0 ms, recognition is the whole wait. At 20 ms, 63 % of whatever error is left is gone after those 20 ms.
+
+In **Live**, vibrato and moves of about a semitone follow a newer view of the pitch, so the correction lines up with the sound that is already playing. The announced delay stays 2.5 ms. Larger leaps still wait for the confirmed pitch. A shorter window sits on a pitch between the two notes for a few milliseconds, and following that would smear the jump.
 
 On top come the buffers and converters of your audio interface. During playback your music program compensates the delay.
 

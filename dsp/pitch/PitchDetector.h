@@ -17,6 +17,11 @@ public:
     bool pushSample (float mono) noexcept;               // true when latest() was just refreshed (hop <= 1.5 ms). RT-safe, CPU spread evenly
     const PitchEstimate& latest() const noexcept;
     int  lagSamples() const noexcept;                    // latest() describes the input this many samples before the newest one
+    // More recent than latest(), for live monitoring. Unvoiced unless the edge view still agrees with the tracked
+    // note (about a semitone). A leap stays on latest(): through the leap the edge parks on a compromise period.
+    // latest() and lagSamples() stay on the centre view.
+    const PitchEstimate& early() const noexcept;
+    int  earlyLagSamples() const noexcept;               // age of early(); 0 when early() is unvoiced
     int  hopSamples() const noexcept;
 private:
     struct Impl; std::unique_ptr<Impl> impl;
